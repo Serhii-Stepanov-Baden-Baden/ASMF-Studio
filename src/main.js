@@ -99,38 +99,80 @@ function buildMessages(project, userText) {
 
 async function callModel(messages, maxTokens = 800) {
   const { apiKey, baseUrl, model } = state.settings;
-  if (!apiKey || !baseUrl || !model) throw new Error("Сначала укажи API endpoint, model ID и ключ в настройках.");
+  if (!apiKey || !baseUrl || !model) {
+    throw new Error("Сначала укажи API endpoint, model ID и ключ в настройках.");
+  }
+
   const endpoint = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
-  const payload = { model, messages };
-  if (/^gpt-(5|6)/i.test(model)) payload.max_completion_tokens = maxTokens;
-  else {
+
+  const payload = {
+    model,
+    messages,
+    temperature: 0.4
+  };
+
+  // Newer OpenAI-style and Gemini OpenAI-compatible endpoints prefer max_completion_tokens
+  if (/gemini-|gpt-(5|6)|o[1-9]/i.test(model)) {
+    payload.max_completion_tokens = maxTokens;
+  } else {
     payload.max_tokens = maxTokens;
-    payload.temperature = 0.4;
   }
 
   let response;
   try {
     response = await fetch(endpoint, {
       method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(90000)
     });
   } catch (error) {
     throw new Error(`Не удалось связаться с API: ${error.message}`);
   }
+
   const raw = await response.text();
   let result;
-  try { result = JSON.parse(raw); } catch { throw new Error(`API вернул не-JSON ответ (HTTP ${response.status}).`); }
-  if (!response.ok) {
-    const detail = result?.error?.message || result?.error || `HTTP ${response.status}`;
-    throw new Error(`Ошибка API: ${String(detail).slice(0, 500)}`);
+  try {
+    result = JSON.parse(raw);
+  } catch {
+    throw new Error(`API вернул не-JSON ответ (HTTP ${response.status}): ${raw.slice(0, 400)}`);
   }
+
+  if (!response.ok) {
+    const detail =
+      result?.error?.message ||
+      result?.error?.code ||
+      result?.message ||
+      result?.error ||
+      `HTTP ${response.status}`;
+    throw new Error(`Ошибка API: ${String(detail).slice(0, 600)}`);
+  }
+
   const choice = result?.choices?.[0];
-  let content = choice?.message?.content;
-  if (Array.isArray(content)) content = content.map((part) => part?.text || "").join("");
-  if (typeof content !== "string" || !content.trim()) throw new Error("Модель не вернула видимый текст.");
-  return { content: content.trim(), usage: result.usage ?? null };
+  let content = choice?.message?.content ?? choice?.text ?? result?.text ?? "";
+
+  // Gemini / some providers return content as an array of parts
+  if (Array.isArray(content)) {
+    content = content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        return part?.text || part?.content || "";
+      })
+      .join("");
+  }
+
+  if (typeof content !== "string" || !content.trim()) {
+    const debug = JSON.stringify(result).slice(0, 700);
+    throw new Error(`Модель не вернула видимый текст. Ответ сервера: ${debug}`);
+  }
+
+  return {
+    content: content.trim(),
+    usage: result.usage ?? null
+  };
 }
 
 async function createCheckpoint(project) {
