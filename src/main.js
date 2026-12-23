@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, safeStorage, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, safeStorage, dialog, Menu } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -213,7 +213,35 @@ function createWindow() {
     }
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("context-menu", (_event, params) => {
+    if (!params.isEditable) return;
+    Menu.buildFromTemplate([
+      { role: "cut", label: "Вырезать" },
+      { role: "copy", label: "Копировать" },
+      { role: "paste", label: "Вставить" },
+      { type: "separator" },
+      { role: "selectAll", label: "Выделить всё" }
+    ]).popup({ window: mainWindow });
+  });
   mainWindow.loadFile(path.join(__dirname, "ui", "index.html"));
+}
+
+function installApplicationMenu() {
+  const menu = Menu.buildFromTemplate([
+    { label: "Файл", submenu: [{ role: "quit", label: "Выход" }] },
+    { label: "Правка", submenu: [
+      { role: "undo", label: "Отменить" },
+      { role: "redo", label: "Повторить" },
+      { type: "separator" },
+      { role: "cut", label: "Вырезать" },
+      { role: "copy", label: "Копировать" },
+      { role: "paste", label: "Вставить" },
+      { role: "delete", label: "Удалить" },
+      { type: "separator" },
+      { role: "selectAll", label: "Выделить всё" }
+    ] }
+  ]);
+  Menu.setApplicationMenu(menu);
 }
 
 ipcMain.handle("app:state", () => ({
@@ -266,6 +294,7 @@ app.whenReady().then(() => {
     app.quit();
     return;
   }
+  installApplicationMenu();
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
