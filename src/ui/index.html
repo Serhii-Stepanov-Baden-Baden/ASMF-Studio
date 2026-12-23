@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'none';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASMF Studio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-mark">A</div><div><strong>ASMF Studio</strong><small>не теряй нить</small></div></div>
+      <button id="newProjectButton" class="primary-button full">＋ Новый проект</button>
+      <div class="sidebar-label">ПРОЕКТЫ</div>
+      <nav id="projectList" class="project-list"></nav>
+      <div class="sidebar-footer">
+        <button id="settingsButton" class="quiet-button">⚙ Настройки модели</button>
+        <div class="local-badge"><span class="status-dot"></span> Локальные проекты</div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div><div class="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</div><h1 id="projectHeading">Создай свой первый проект</h1></div>
+        <div class="top-actions"><span id="providerBadge" class="provider-badge">Модель не настроена</span></div>
+      </header>
+
+      <section id="emptyState" class="empty-state">
+        <div class="hero-icon">✳</div>
+        <h2>Большая работа должна продолжаться</h2>
+        <p>Создай проект. Studio будет держать актуальный документ, решения и архив работы отдельно от короткого контекста модели.</p>
+        <button id="emptyNewProjectButton" class="primary-button">Создать проект</button>
+        <p class="fine-print">Ранний прототип · контекст и архив сохраняются на этом компьютере</p>
+      </section>
+
+      <section id="workspace" class="workspace hidden">
+        <div class="chat-column">
+          <div class="chat-toolbar"><div><span class="live-dot"></span><span id="chatStatus">Рабочая сессия</span></div><button id="archiveButton" class="small-button">Архив <span id="archiveCount">0</span></button></div>
+          <div id="messageList" class="message-list"></div>
+          <form id="chatForm" class="composer">
+            <textarea id="chatInput" rows="3" placeholder="Расскажи, что делаем дальше…  (Ctrl+Enter — отправить)" required></textarea>
+            <div class="composer-footer"><span>Перед отправкой проверь настройки провайдера.</span><button id="sendButton" type="submit" class="send-button">Отправить <span>↑</span></button></div>
+          </form>
+        </div>
+        <aside class="project-panel">
+          <div class="panel-heading"><div><div class="eyebrow">СОСТОЯНИЕ ПРОЕКТА</div><h2>Память работы</h2></div><span class="memory-icon">◌</span></div>
+          <div class="panel-section"><div class="section-title">ЦЕЛЬ</div><p id="projectGoal" class="goal-text">Добавь цель проекта, чтобы Studio могла держать направление.</p></div>
+          <div class="panel-section"><div class="section-title">КОНТРОЛЬНАЯ ТОЧКА</div><div id="checkpointText" class="checkpoint-card empty">После длинного рабочего отрезка Studio подготовит краткую передачу: что решили, где остановились и что дальше.</div></div>
+          <div class="panel-section document-section"><div class="document-title-row"><div class="section-title">ОСНОВНОЙ ДОКУМЕНТ</div><button id="saveDocumentButton" class="text-button">Сохранить</button></div><input id="documentTitle" class="document-title-input" value="Рабочий документ" aria-label="Название документа" /><textarea id="documentText" class="document-editor" placeholder="Добавь или напиши здесь основной документ проекта. Сохранённый текст — источник истины."></textarea><div id="documentSaveStatus" class="save-status">Изменения сохраняются только по кнопке.</div></div>
+          <div class="panel-bottom"><div class="privacy-note"><span>▣</span><div><strong>Проект хранится локально</strong><small>Текст чата отправляется API-модели при явном использовании чата.</small></div></div><button id="deleteProjectButton" class="danger-link">Удалить проект и архив</button></div>
+        </aside>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="newProjectDialog" class="modal">
+    <form id="newProjectForm" method="dialog">
+      <div class="modal-top"><div class="eyebrow">НОВОЕ РАБОЧЕЕ ПРОСТРАНСТВО</div><button class="icon-button" value="cancel" aria-label="Закрыть">×</button></div>
+      <h2>Что будем создавать?</h2><p class="modal-description">Назови проект и опиши замысел. Studio будет использовать это как ориентир, а не как жёсткое ограничение.</p>
+      <label>Название проекта<input id="newProjectName" maxlength="120" placeholder="Например: книга о…" required /></label>
+      <label>Замысел и цель<textarea id="newProjectGoal" rows="4" placeholder="Что ты создаёшь? Что для тебя особенно важно?" ></textarea></label>
+      <div class="modal-actions"><button class="secondary-button" value="cancel">Отмена</button><button id="createProjectSubmit" class="primary-button" value="default">Создать проект</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="settingsDialog" class="modal">
+    <form id="settingsForm" method="dialog">
+      <div class="modal-top"><div class="eyebrow">ПОДКЛЮЧЕНИЕ МОДЕЛИ</div><button class="icon-button" value="cancel" aria-label="Закрыть">×</button></div>
+      <h2>Настройки API</h2><p class="modal-description">Сообщения и выбранный контекст отправятся указанному провайдеру только при запросе ответа. Ключ сохраняется в зашифрованном хранилище Windows.</p>
+      <label>Совместимый API endpoint<input id="apiBaseUrl" type="url" placeholder="https://api.example.com/v1" required /></label>
+      <label>Model ID<input id="apiModel" placeholder="ID модели у вашего провайдера" required /></label>
+      <label>API key<input id="apiKey" type="password" placeholder="Вставь ключ; сохранённый ключ не показывается" autocomplete="off" /></label>
+      <label>Бюджет контекста (приблизительно, токены)<input id="contextBudget" type="number" min="2000" max="200000" step="1000" /></label>
+      <div class="warning-note">Studio оценивает контекст приблизительно и создаёт контрольную точку до заданного порога. Реальный лимит задаёт провайдер; сначала проверь небольшим тестовым проектом.</div>
+      <div class="modal-actions"><button class="secondary-button" value="cancel">Отмена</button><button class="primary-button" value="default">Сохранить настройки</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="archiveDialog" class="modal wide-modal">
+    <div class="modal-top"><div class="eyebrow">ИСТОРИЯ ПРОЕКТА</div><button id="closeArchiveButton" class="icon-button" aria-label="Закрыть">×</button></div>
+    <h2>Архивные сессии</h2><p class="modal-description">Архив помогает вернуться к старым обсуждениям. В каждый запрос включаются только отобранные фрагменты, а не весь архив.</p>
+    <div id="archiveList" class="archive-list"></div>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="renderer.js"></script>
+</body>
+</html>

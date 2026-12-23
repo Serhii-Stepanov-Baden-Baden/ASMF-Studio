@@ -1,0 +1,56 @@
+{
+  "name": "asmf-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local-first AI workspace for continuity across long creative projects",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist:win": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "@electron/osx-sign": "^2.7.3",
+    "@electron/universal": "^3.0.6",
+    "glob": "^15.0.10",
+    "minimatch": "^11.0.22",
+    "plist": "^5.0.1",
+    "semver": "^7.8.6",
+    "tar": "^8.1.12"
+  },
+  "build": {
+    "appId": "org.asmf.studio",
+    "productName": "ASMF Studio",
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "ASMF-Studio-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  },
+  "author": "Serhii Stepanov"
+}

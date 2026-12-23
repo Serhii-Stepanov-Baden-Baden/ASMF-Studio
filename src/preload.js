@@ -1,0 +1,12 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("studio", {
+  getState: () => ipcRenderer.invoke("app:state"),
+  saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
+  createProject: (project) => ipcRenderer.invoke("project:create", project),
+  loadProject: (id) => ipcRenderer.invoke("project:load", id),
+  saveArtifact: (artifact) => ipcRenderer.invoke("project:save-artifact", artifact),
+  deleteProject: (id) => ipcRenderer.invoke("project:delete", id),
+  sendMessage: (request) => ipcRenderer.invoke("chat:send", request),
+  readArchive: (projectId) => ipcRenderer.invoke("archive:read", projectId)
+});
