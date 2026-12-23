@@ -41,9 +41,10 @@ function messageMeta(message) {
   return bits.join(" · ");
 }
 
-function addMessage(role, content, meta = "", attachments = [], finishReason = null, usage = null) {
+function addMessage(role, content, meta = "", attachments = [], finishReason = null, usage = null, delivery = {}) {
   const row = document.createElement("div");
   row.className = `message ${role}`;
+  if (delivery.id) row.dataset.messageId = delivery.id;
   const avatar = document.createElement("div");
   avatar.className = "avatar";
   avatar.textContent = role === "user" ? "Я" : role === "error" ? "!" : "A";
@@ -87,6 +88,30 @@ function addMessage(role, content, meta = "", attachments = [], finishReason = n
     info.textContent = combinedMeta;
     actions.appendChild(info);
   }
+  if (delivery.status === "sending") {
+    const status = document.createElement("div");
+    status.className = "message-meta delivery-status";
+    status.textContent = "Отправляется…";
+    actions.appendChild(status);
+  } else if (delivery.status === "failed") {
+    const status = document.createElement("div");
+    status.className = "message-meta delivery-status failed";
+    status.textContent = `Не доставлено · ${delivery.error || "ответ не получен"}`;
+    actions.appendChild(status);
+    if (delivery.canRetry && delivery.id) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "retry-message-button";
+      retry.textContent = "Повторить это сообщение";
+      retry.addEventListener("click", () => retryFailedMessage(delivery.id));
+      actions.appendChild(retry);
+    }
+  } else if (delivery.status === "included") {
+    const status = document.createElement("div");
+    status.className = "message-meta delivery-status";
+    status.textContent = `Ранее не доставлено; затем повторно передано в контексте следующего запроса.${delivery.error ? ` Первоначальная ошибка: ${delivery.error}` : ""}`;
+    actions.appendChild(status);
+  }
   body.appendChild(actions);
   row.append(avatar, body);
   els.messageList.appendChild(row);
@@ -111,7 +136,13 @@ function renderHistory(project) {
       marker.textContent = entry.label;
       els.messageList.appendChild(marker);
     } else {
-      addMessage(entry.role === "assistant" ? "assistant" : "user", entry.content, "", entry.attachments || [], entry.finishReason, entry.usage);
+      const lastActive = project.activeMessages?.at(-1);
+      addMessage(entry.role === "assistant" ? "assistant" : "user", entry.content, entry.meta || "", entry.attachments || [], entry.finishReason, entry.usage, {
+        id: entry.id,
+        status: entry.deliveryStatus,
+        error: entry.deliveryError,
+        canRetry: entry.deliveryStatus === "failed" && entry.id === lastActive?.id
+      });
     }
   }
   els.messageList.scrollTop = els.messageList.scrollHeight;
@@ -348,19 +379,17 @@ async function submitChat(event) {
   els.chatInput.value = "";
   pendingAttachments = [];
   renderAttachmentPreview();
-  addMessage("user", text || "Пожалуйста, проанализируй прикреплённое изображение.", "", attachments);
+  const messageId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+  addMessage("user", text || "Пожалуйста, проанализируй прикреплённое изображение.", "", attachments, null, null, { id: messageId, status: "sending" });
   els.sendButton.disabled = true;
   const indicator = typingIndicator();
   try {
-    const result = await window.studio.sendMessage({ projectId: currentProject.id, text, attachments });
+    const projectId = currentProject.id;
+    const result = await window.studio.sendMessage({ projectId, messageId, text, attachments });
     indicator.remove();
-    const metaParts = [];
-    if (result.retrievedArchiveIds?.length) metaParts.push(`Найдены фрагменты архива: ${result.retrievedArchiveIds.length}`);
-    if (!result.providerUsageAvailable) metaParts.push(`Оценка входного контекста ≈ ${result.estimatedPromptTokens} токенов · провайдер не сообщил usage`);
-    const meta = metaParts.join(" · ");
-    addMessage("assistant", result.answer, meta, [], result.finishReason, result.usage);
     if (result.checkpointUpdated) showToast("Рабочий отрезок заархивирован, контекст продолжен из контрольной точки.");
-    currentProject = await window.studio.loadProject(currentProject.id);
+    currentProject = await window.studio.loadProject(projectId);
+    renderHistory(currentProject);
     els.checkpointText.textContent = currentProject.checkpoint || "Контрольная точка появится перед достижением заданного бюджета контекста.";
     els.checkpointText.classList.toggle("empty", !currentProject.checkpoint);
     els.archiveCount.textContent = String(currentProject.archives.length);
@@ -368,10 +397,45 @@ async function submitChat(event) {
     renderProjects();
   } catch (error) {
     indicator.remove();
-    addMessage("error", error.message, "Запрос не завершён. Локальный проект сохранён; можно повторить.");
+    try {
+      currentProject = await window.studio.loadProject(currentProject.id);
+      renderHistory(currentProject);
+      showToast(error.message);
+    } catch {
+      addMessage("error", error.message, "Не удалось восстановить локальную историю. Проверь состояние проекта.");
+    }
   } finally {
     els.sendButton.disabled = false;
     els.chatInput.focus();
+    els.messageList.scrollTop = els.messageList.scrollHeight;
+  }
+}
+
+async function retryFailedMessage(messageId) {
+  if (!currentProject || els.sendButton.disabled) return;
+  const projectId = currentProject.id;
+  els.sendButton.disabled = true;
+  const indicator = typingIndicator();
+  try {
+    await window.studio.retryMessage({ projectId, messageId });
+    indicator.remove();
+    currentProject = await window.studio.loadProject(projectId);
+    renderHistory(currentProject);
+    els.checkpointText.textContent = currentProject.checkpoint || "Контрольная точка появится перед достижением заданного бюджета контекста.";
+    els.checkpointText.classList.toggle("empty", !currentProject.checkpoint);
+    els.archiveCount.textContent = String(currentProject.archives.length);
+    appState = await window.studio.getState();
+    renderProjects();
+    showToast("Повтор выполнен; ответ и исходное сообщение сохранены в проекте.");
+  } catch (error) {
+    indicator.remove();
+    try {
+      currentProject = await window.studio.loadProject(projectId);
+      renderHistory(currentProject);
+    } catch { /* Keep the current view if the project could not be reloaded. */ }
+    showToast(error.message);
+  } finally {
+    els.sendButton.disabled = false;
     els.messageList.scrollTop = els.messageList.scrollHeight;
   }
 }

@@ -29,6 +29,22 @@ test("every message gets a copy action and provider finish reason is retained", 
   assert.match(main, /finishReason: result\.finishReason/);
 });
 
+test("failed chat turns persist their delivery error and retry the original message by ID", () => {
+  assert.match(main, /message\.deliveryStatus = "failed"/);
+  assert.match(main, /message\.deliveryError = savedErrorText\(error\)/);
+  assert.match(main, /ipcMain\.handle\("chat:retry"/);
+  assert.match(preload, /retryMessage:.*chat:retry/);
+  assert.match(renderer, /Повторить это сообщение/);
+  assert.match(renderer, /retryMessage\(\{ projectId, messageId \}\)/);
+  assert.match(renderer, /renderHistory\(currentProject\)/);
+});
+
+test("HTTP 503 remains visible as a temporary service failure, not a key diagnosis", () => {
+  assert.match(main, /response\.status === 503/);
+  assert.match(main, /временно недоступна \(HTTP 503\)/);
+  assert.match(main, /Сообщение и вложения сохранены/);
+});
+
 test("Enter sends, Shift+Enter inserts a newline, and Windows input-language help is visible", () => {
   assert.match(renderer, /event\.key === "Enter" && !event\.shiftKey && !event\.isComposing/);
   assert.match(html, /Enter — отправить · Shift\+Enter — новая строка/);

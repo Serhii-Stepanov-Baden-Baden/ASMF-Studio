@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { estimateTokens, shouldCheckpoint, rankArchive } = require("./continuity");
 const { sanitizeAttachments, toApiMessages, extractCompletion, connectionErrorMessage } = require("./chat-api");
+const { getRetryableMessage, recoverInterruptedMessages } = require("./chat-state");
 
 let mainWindow;
 let state = { settings: { baseUrl: "https://api.openai.com/v1", model: "", contextBudgetTokens: 16000, maxOutputTokens: 4096 }, projects: [] };
@@ -32,6 +33,8 @@ function loadState() {
     throw new Error("Studio data file is invalid.");
   }
   state.settings.maxOutputTokens = Number(state.settings.maxOutputTokens) || 4096;
+  const recovered = recoverInterruptedMessages(state.projects);
+  if (recovered) persist();
 }
 
 function publicSettings() {
@@ -116,11 +119,19 @@ function archiveContext(project, query) {
   return { text: `\nRELEVANT PROJECT ARCHIVE EXCERPTS (historical evidence, not automatically approved decisions):\n${text}`, ids: relevant.map((segment) => segment.id), imageMessages };
 }
 
-function buildMessages(project, userText, userAttachments = []) {
+function buildMessages(project, userText, userAttachments = [], existingMessageId = null) {
   const archive = archiveContext(project, userText);
   const system = projectContext(project) + archive.text;
   const active = [...project.activeMessages];
-  active.push({ role: "user", content: userText, attachments: userAttachments });
+  if (existingMessageId) {
+    const storedMessage = active.find((message) => message.id === existingMessageId);
+    if (!storedMessage) throw new Error("Исходное сообщение для повтора не найдено в проекте.");
+    // Always build a retry from the persisted original text and attachments.
+    userText = storedMessage.content;
+    userAttachments = storedMessage.attachments || [];
+  } else {
+    active.push({ role: "user", content: userText, attachments: userAttachments });
+  }
   return { messages: [{ role: "system", content: system }, ...archive.imageMessages, ...active], archiveIds: archive.ids };
 }
 
@@ -160,21 +171,21 @@ async function callModel(messages, maxTokens = state.settings.maxOutputTokens ||
   }
 
   const raw = await response.text();
-  let result;
-  try {
-    result = JSON.parse(raw);
-  } catch {
-    throw new Error(`API вернул не-JSON ответ (HTTP ${response.status}): ${raw.slice(0, 400)}`);
-  }
+  let result = null;
+  try { result = JSON.parse(raw); } catch { /* Some gateways return plain-text errors. */ }
   if (!response.ok) {
     const detail =
       result?.error?.message ||
       result?.error?.code ||
       result?.message ||
       result?.error ||
-      `HTTP ${response.status}`;
+      raw.slice(0, 400) || `HTTP ${response.status}`;
+    if (response.status === 503) {
+      throw new Error(`Модель временно недоступна (HTTP 503). Это обычно временная перегрузка или сбой сервиса, а не ошибка ключа. Сообщение и вложения сохранены; подожди немного и нажми «Повторить». Детали: ${String(detail).slice(0, 450)}`);
+    }
     throw new Error(`Ошибка API: ${String(detail).slice(0, 600)}`);
   }
+  if (!result) throw new Error(`API вернул не-JSON ответ (HTTP ${response.status}): ${raw.slice(0, 400)}`);
 
   return extractCompletion(result);
 }
@@ -204,6 +215,31 @@ async function createCheckpoint(project) {
   return segment.id;
 }
 
+function messageIdFrom(request) {
+  const candidate = typeof request?.messageId === "string" ? request.messageId : "";
+  return /^[A-Za-z0-9_-]{8,80}$/.test(candidate) ? candidate : crypto.randomUUID();
+}
+
+function savedErrorText(error) {
+  let text = String(error?.message || error || "Неизвестная ошибка").slice(0, 900);
+  const apiKey = state.settings.apiKey;
+  if (apiKey && apiKey.length >= 8) text = text.split(apiKey).join("[ключ скрыт]");
+  return text;
+}
+
+function clearPending(project) {
+  delete project.pendingMessage;
+  delete project.pendingAttachments;
+}
+
+function markFailed(project, message, error) {
+  message.deliveryStatus = "failed";
+  message.deliveryError = savedErrorText(error);
+  message.updatedAt = new Date().toISOString();
+  project.updatedAt = message.updatedAt;
+  persist();
+}
+
 async function sendMessage(projectId, request) {
   const project = findProject(projectId);
   const userText = typeof request === "string" ? request : request?.text;
@@ -211,6 +247,14 @@ async function sendMessage(projectId, request) {
   const attachments = sanitizeAttachments(typeof request === "object" ? request?.attachments : []);
   if (!typedText && attachments.length === 0) throw new Error("Добавь текст или изображение.");
   const cleanText = typedText || "Пожалуйста, проанализируй прикреплённое изображение.";
+  const userMessage = {
+    id: messageIdFrom(request),
+    role: "user",
+    content: cleanText,
+    attachments,
+    deliveryStatus: "sending",
+    createdAt: new Date().toISOString()
+  };
   project.pendingMessage = cleanText;
   project.pendingAttachments = attachments;
   persist();
@@ -220,19 +264,37 @@ async function sendMessage(projectId, request) {
   let checkpointUpdated = false;
   let archivedId = null;
   if (shouldCheckpoint(contextBefore.slice(0, -1), { content: cleanText, attachments }, budget, 0.65)) {
-    archivedId = await createCheckpoint(project);
-    checkpointUpdated = true;
+    try {
+      archivedId = await createCheckpoint(project);
+      checkpointUpdated = true;
+    } catch (error) {
+      project.activeMessages.push(userMessage);
+      clearPending(project);
+      markFailed(project, userMessage, error);
+      throw error;
+    }
   }
 
-  const { messages, archiveIds } = buildMessages(project, cleanText, attachments);
-  const userAlreadyStored = project.activeMessages.at(-1)?.role === "user" && project.activeMessages.at(-1)?.content === cleanText;
-  if (!userAlreadyStored) project.activeMessages.push({ role: "user", content: cleanText, attachments });
-  delete project.pendingMessage;
-  delete project.pendingAttachments;
+  project.activeMessages.push(userMessage);
+  clearPending(project);
   project.updatedAt = new Date().toISOString();
   persist();
-  const result = await callModel(messages);
-  project.activeMessages.push({ role: "assistant", content: result.content, finishReason: result.finishReason, usage: result.usage });
+  let messages;
+  let archiveIds;
+  let result;
+  try {
+    ({ messages, archiveIds } = buildMessages(project, cleanText, attachments, userMessage.id));
+    result = await callModel(messages);
+  } catch (error) {
+    markFailed(project, userMessage, error);
+    throw error;
+  }
+  for (const prior of project.activeMessages) {
+    if (prior.id !== userMessage.id && prior.deliveryStatus === "failed") prior.deliveryStatus = "included";
+  }
+  userMessage.deliveryStatus = "sent";
+  delete userMessage.deliveryError;
+  project.activeMessages.push({ role: "assistant", content: result.content, finishReason: result.finishReason, usage: result.usage, retrievedArchiveIds: archiveIds });
   project.updatedAt = new Date().toISOString();
   project.lastUsage = result.usage;
   persist();
@@ -245,6 +307,48 @@ async function sendMessage(projectId, request) {
     usage: result.usage,
     checkpointUpdated,
     archivedId,
+    retrievedArchiveIds: archiveIds,
+    estimatedPromptTokens: promptTokens || estimateTokens(messages),
+    completionTokens,
+    totalTokens: Number(result.usage?.total_tokens ?? 0) || null,
+    providerUsageAvailable: Boolean(promptTokens || completionTokens)
+  };
+}
+
+async function retryMessage(projectId, messageId) {
+  const project = findProject(projectId);
+  const userMessage = getRetryableMessage(project.activeMessages, messageId);
+  userMessage.deliveryStatus = "sending";
+  delete userMessage.deliveryError;
+  userMessage.updatedAt = new Date().toISOString();
+  project.updatedAt = userMessage.updatedAt;
+  persist();
+
+  let result;
+  let archiveIds;
+  let messages;
+  try {
+    ({ messages, archiveIds } = buildMessages(project, userMessage.content, userMessage.attachments || [], userMessage.id));
+    result = await callModel(messages);
+  } catch (error) {
+    markFailed(project, userMessage, error);
+    throw error;
+  }
+  for (const prior of project.activeMessages) {
+    if (prior.id !== userMessage.id && prior.deliveryStatus === "failed") prior.deliveryStatus = "included";
+  }
+  userMessage.deliveryStatus = "sent";
+  delete userMessage.deliveryError;
+  project.activeMessages.push({ role: "assistant", content: result.content, finishReason: result.finishReason, usage: result.usage, retrievedArchiveIds: archiveIds });
+  project.updatedAt = new Date().toISOString();
+  project.lastUsage = result.usage;
+  persist();
+  const promptTokens = Number(result.usage?.prompt_tokens ?? result.usage?.input_tokens ?? 0) || null;
+  const completionTokens = Number(result.usage?.completion_tokens ?? result.usage?.output_tokens ?? 0) || null;
+  return {
+    answer: result.content,
+    finishReason: result.finishReason,
+    usage: result.usage,
     retrievedArchiveIds: archiveIds,
     estimatedPromptTokens: promptTokens || estimateTokens(messages),
     completionTokens,
@@ -340,6 +444,7 @@ ipcMain.handle("project:delete", (_event, id) => {
   return { deleted: true };
 });
 ipcMain.handle("chat:send", (_event, request) => sendMessage(request?.projectId, request));
+ipcMain.handle("chat:retry", (_event, request) => retryMessage(request?.projectId, request?.messageId));
 ipcMain.handle("clipboard:write", (_event, text) => {
   clipboard.writeText(String(text ?? "").slice(0, 2_000_000));
   return { copied: true };
