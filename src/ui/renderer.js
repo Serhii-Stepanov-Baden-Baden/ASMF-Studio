@@ -127,9 +127,10 @@ function openNewProject() { $("#newProjectDialog").showModal(); $("#newProjectNa
 
 $("#newProjectButton").addEventListener("click", openNewProject);
 $("#emptyNewProjectButton").addEventListener("click", openNewProject);
+$("#closeNewProjectButton").addEventListener("click", () => $("#newProjectDialog").close());
+$("#cancelNewProjectButton").addEventListener("click", () => $("#newProjectDialog").close());
 $("#newProjectForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (event.submitter?.value === "cancel") return $("#newProjectDialog").close();
   try {
     const project = await window.studio.createProject({ name: $("#newProjectName").value, goal: $("#newProjectGoal").value });
     $("#newProjectForm").reset();
@@ -149,9 +150,10 @@ $("#settingsButton").addEventListener("click", async () => {
   $("#contextBudget").value = settings.contextBudgetTokens || 16000;
   $("#settingsDialog").showModal();
 });
+$("#closeSettingsButton").addEventListener("click", () => $("#settingsDialog").close());
+$("#cancelSettingsButton").addEventListener("click", () => $("#settingsDialog").close());
 $("#settingsForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (event.submitter?.value === "cancel") return $("#settingsDialog").close();
   try {
     const settings = await window.studio.saveSettings({
       baseUrl: $("#apiBaseUrl").value,

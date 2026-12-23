@@ -55,25 +55,25 @@
   </div>
 
   <dialog id="newProjectDialog" class="modal">
-    <form id="newProjectForm" method="dialog">
-      <div class="modal-top"><div class="eyebrow">НОВОЕ РАБОЧЕЕ ПРОСТРАНСТВО</div><button class="icon-button" value="cancel" aria-label="Закрыть">×</button></div>
+    <form id="newProjectForm">
+      <div class="modal-top"><div class="eyebrow">НОВОЕ РАБОЧЕЕ ПРОСТРАНСТВО</div><button type="button" id="closeNewProjectButton" class="icon-button" aria-label="Закрыть">×</button></div>
       <h2>Что будем создавать?</h2><p class="modal-description">Назови проект и опиши замысел. Studio будет использовать это как ориентир, а не как жёсткое ограничение.</p>
       <label>Название проекта<input id="newProjectName" maxlength="120" placeholder="Например: книга о…" required /></label>
       <label>Замысел и цель<textarea id="newProjectGoal" rows="4" placeholder="Что ты создаёшь? Что для тебя особенно важно?" ></textarea></label>
-      <div class="modal-actions"><button class="secondary-button" value="cancel">Отмена</button><button id="createProjectSubmit" class="primary-button" value="default">Создать проект</button></div>
+      <div class="modal-actions"><button type="button" id="cancelNewProjectButton" class="secondary-button">Отмена</button><button type="submit" id="createProjectSubmit" class="primary-button">Создать проект</button></div>
     </form>
   </dialog>
 
   <dialog id="settingsDialog" class="modal">
-    <form id="settingsForm" method="dialog">
-      <div class="modal-top"><div class="eyebrow">ПОДКЛЮЧЕНИЕ МОДЕЛИ</div><button class="icon-button" value="cancel" aria-label="Закрыть">×</button></div>
+    <form id="settingsForm">
+      <div class="modal-top"><div class="eyebrow">ПОДКЛЮЧЕНИЕ МОДЕЛИ</div><button type="button" id="closeSettingsButton" class="icon-button" aria-label="Закрыть">×</button></div>
       <h2>Настройки API</h2><p class="modal-description">Сообщения и выбранный контекст отправятся указанному провайдеру только при запросе ответа. Ключ сохраняется в зашифрованном хранилище Windows.</p>
       <label>Совместимый API endpoint<input id="apiBaseUrl" type="url" placeholder="https://api.example.com/v1" required /></label>
       <label>Model ID<input id="apiModel" placeholder="ID модели у вашего провайдера" required /></label>
       <label>API key<input id="apiKey" type="password" placeholder="Вставь ключ; сохранённый ключ не показывается" autocomplete="off" /></label>
       <label>Бюджет контекста (приблизительно, токены)<input id="contextBudget" type="number" min="2000" max="200000" step="1000" /></label>
       <div class="warning-note">Studio оценивает контекст приблизительно и создаёт контрольную точку до заданного порога. Реальный лимит задаёт провайдер; сначала проверь небольшим тестовым проектом.</div>
-      <div class="modal-actions"><button class="secondary-button" value="cancel">Отмена</button><button class="primary-button" value="default">Сохранить настройки</button></div>
+      <div class="modal-actions"><button type="button" id="cancelSettingsButton" class="secondary-button">Отмена</button><button type="submit" class="primary-button">Сохранить настройки</button></div>
     </form>
   </dialog>
 
