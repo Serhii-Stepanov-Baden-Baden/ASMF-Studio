@@ -17,6 +17,12 @@ test("checkpoints before the configured context budget is exceeded", () => {
   assert.equal(shouldCheckpoint([{ role: "user", content: "short" }], "next", 100, 0.5), false);
 });
 
+test("reserves context budget for attached images", () => {
+  const textOnly = estimateTokens([{ role: "user", content: "Look at this" }]);
+  const withImage = estimateTokens([{ role: "user", content: "Look at this", attachments: [{ dataUrl: "data:image/png;base64,..." }] }]);
+  assert.ok(withImage >= textOnly + 1024);
+});
+
 test("retrieves a relevant archived segment and skips unrelated ones", () => {
   const segments = [
     { id: "book", messages: [{ role: "user", content: "The author approved the ending of chapter three." }] },

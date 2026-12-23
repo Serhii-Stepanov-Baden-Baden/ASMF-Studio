@@ -8,5 +8,6 @@ contextBridge.exposeInMainWorld("studio", {
   saveArtifact: (artifact) => ipcRenderer.invoke("project:save-artifact", artifact),
   deleteProject: (id) => ipcRenderer.invoke("project:delete", id),
   sendMessage: (request) => ipcRenderer.invoke("chat:send", request),
-  readArchive: (projectId) => ipcRenderer.invoke("archive:read", projectId)
+  readArchive: (projectId) => ipcRenderer.invoke("archive:read", projectId),
+  copyText: (text) => ipcRenderer.invoke("clipboard:write", text)
 });

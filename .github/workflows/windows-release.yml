@@ -45,3 +45,4 @@ jobs:
         with:
           files: dist/ASMF-Studio-Setup-*.exe
           generate_release_notes: true
+          prerelease: true

@@ -10,15 +10,19 @@ function messageText(message) {
 
 // Conservative approximation only; use provider-reported usage when available.
 function estimateTokens(messages) {
-  const text = Array.isArray(messages)
-    ? messages.map(messageText).join(" ")
-    : String(messages ?? "");
-  return Math.ceil(text.length / 3.5);
+  if (!Array.isArray(messages)) return Math.ceil(String(messages ?? "").length / 3.5);
+  const text = messages.map(messageText).join(" ");
+  // Image token costs vary by provider and resolution; reserve a conservative estimate per image.
+  const imageReserve = messages.reduce((sum, message) => sum + (Array.isArray(message.attachments) ? message.attachments.length * 1024 : 0), 0);
+  return Math.ceil(text.length / 3.5) + imageReserve;
 }
 
 function shouldCheckpoint(messages, nextUserText, budgetTokens, threshold = 0.65) {
   if (!Array.isArray(messages) || messages.length < 4) return false;
-  const projected = estimateTokens([...messages, { role: "user", content: nextUserText }]);
+  const nextMessage = typeof nextUserText === "object" && nextUserText !== null
+    ? { role: "user", ...nextUserText }
+    : { role: "user", content: nextUserText };
+  const projected = estimateTokens([...messages, nextMessage]);
   return projected >= Math.floor(budgetTokens * threshold);
 }
 

@@ -3,13 +3,15 @@ const els = {
   projectList: $("#projectList"), projectHeading: $("#projectHeading"), emptyState: $("#emptyState"), workspace: $("#workspace"),
   messageList: $("#messageList"), chatForm: $("#chatForm"), chatInput: $("#chatInput"), sendButton: $("#sendButton"),
   projectGoal: $("#projectGoal"), checkpointText: $("#checkpointText"), documentTitle: $("#documentTitle"), documentText: $("#documentText"),
-  documentSaveStatus: $("#documentSaveStatus"), archiveCount: $("#archiveCount"), providerBadge: $("#providerBadge"), chatStatus: $("#chatStatus"), toast: $("#toast")
+  documentSaveStatus: $("#documentSaveStatus"), archiveCount: $("#archiveCount"), providerBadge: $("#providerBadge"), chatStatus: $("#chatStatus"), toast: $("#toast"),
+  attachmentPreview: $("#attachmentPreview"), imageInput: $("#imageInput")
 };
 let appState;
 let currentProject;
 let consentedProjects = new Set();
 let artifactTimer;
 let toastTimer;
+let pendingAttachments = [];
 
 function showToast(message) {
   els.toast.textContent = message;
@@ -24,7 +26,22 @@ function showWelcome() {
   els.messageList.innerHTML = "<div class='welcome-chat'><div class='spark'>✳</div><h3>С чего начнём?</h3><p>Расскажи о следующем шаге. Studio сохранит локальное состояние проекта и архивирует рабочие отрезки до того, как контекст модели станет тесным.</p></div>";
 }
 
-function addMessage(role, content, meta = "") {
+function isTruncated(finishReason) { return /length|max_tokens/i.test(String(finishReason || "")); }
+
+function messageMeta(message) {
+  const bits = [];
+  const usage = message.usage;
+  if (usage) {
+    const input = usage.prompt_tokens ?? usage.input_tokens;
+    const output = usage.completion_tokens ?? usage.output_tokens;
+    const total = usage.total_tokens;
+    if (input != null || output != null || total != null) bits.push(`Токены · вход ${input ?? "?"} · ответ ${output ?? "?"} · всего ${total ?? "?"}`);
+  }
+  if (isTruncated(message.finishReason)) bits.push(`Возможно, ответ достиг лимита модели (${message.finishReason}). Увеличь максимум ответа или попроси продолжить.`);
+  return bits.join(" · ");
+}
+
+function addMessage(role, content, meta = "", attachments = [], finishReason = null, usage = null) {
   const row = document.createElement("div");
   row.className = `message ${role}`;
   const avatar = document.createElement("div");
@@ -36,12 +53,41 @@ function addMessage(role, content, meta = "") {
   bubble.className = "bubble";
   bubble.textContent = content;
   body.appendChild(bubble);
-  if (meta) {
-    const info = document.createElement("div");
-    info.className = "message-meta";
-    info.textContent = meta;
-    body.appendChild(info);
+  for (const attachment of attachments || []) {
+    if (!attachment?.dataUrl) {
+      const label = document.createElement("div");
+      label.className = "archived-attachment-label";
+      label.textContent = `Изображение сохранено в архиве: ${attachment.name || "без имени"}`;
+      body.appendChild(label);
+      continue;
+    }
+    const image = document.createElement("img");
+    image.className = "message-image";
+    image.src = attachment.dataUrl;
+    image.alt = attachment.name || "Прикреплённое изображение";
+    image.title = attachment.name || "Прикреплённое изображение";
+    image.loading = "lazy";
+    body.appendChild(image);
   }
+  const combinedMeta = [meta, messageMeta({ finishReason, usage })].filter(Boolean).join(" · ");
+  const actions = document.createElement("div");
+  actions.className = "message-actions";
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "copy-message-button";
+  copy.textContent = "Копировать текст";
+  copy.addEventListener("click", async () => {
+    try { await window.studio.copyText(content); showToast("Текст сообщения скопирован."); }
+    catch (error) { showToast(`Не удалось скопировать: ${error.message}`); }
+  });
+  actions.appendChild(copy);
+  if (combinedMeta) {
+    const info = document.createElement("div");
+    info.className = `message-meta ${isTruncated(finishReason) ? "warning" : ""}`;
+    info.textContent = combinedMeta;
+    actions.appendChild(info);
+  }
+  body.appendChild(actions);
   row.append(avatar, body);
   els.messageList.appendChild(row);
 }
@@ -55,7 +101,7 @@ function renderHistory(project) {
   }
   for (const message of project.activeMessages ?? []) timeline.push(message);
   if (project.pendingMessage && project.activeMessages?.at(-1)?.content !== project.pendingMessage) {
-    timeline.push({ role: "user", content: project.pendingMessage });
+    timeline.push({ role: "user", content: project.pendingMessage, attachments: project.pendingAttachments || [] });
   }
   if (timeline.length === 0) return showWelcome();
   for (const entry of timeline) {
@@ -65,7 +111,7 @@ function renderHistory(project) {
       marker.textContent = entry.label;
       els.messageList.appendChild(marker);
     } else {
-      addMessage(entry.role === "assistant" ? "assistant" : "user", entry.content);
+      addMessage(entry.role === "assistant" ? "assistant" : "user", entry.content, "", entry.attachments || [], entry.finishReason, entry.usage);
     }
   }
   els.messageList.scrollTop = els.messageList.scrollHeight;
@@ -115,6 +161,8 @@ async function openProject(id) {
   els.checkpointText.classList.toggle("empty", !currentProject.checkpoint);
   els.documentTitle.value = currentProject.artifactTitle || "Рабочий документ";
   els.documentText.value = currentProject.artifactText || "";
+  pendingAttachments = [];
+  renderAttachmentPreview();
   els.archiveCount.textContent = String(currentProject.archives?.length ?? 0);
   els.emptyState.classList.add("hidden");
   els.workspace.classList.remove("hidden");
@@ -148,6 +196,7 @@ $("#settingsButton").addEventListener("click", async () => {
   $("#apiKey").value = "";
   $("#apiKey").placeholder = settings.hasApiKey ? "Ключ уже сохранён; пустое поле оставит его без изменений" : "Вставь API key";
   $("#contextBudget").value = settings.contextBudgetTokens || 16000;
+  $("#maxOutputTokens").value = settings.maxOutputTokens || 4096;
   $("#settingsDialog").showModal();
 });
 $("#closeSettingsButton").addEventListener("click", () => $("#settingsDialog").close());
@@ -159,7 +208,8 @@ $("#settingsForm").addEventListener("submit", async (event) => {
       baseUrl: $("#apiBaseUrl").value,
       model: $("#apiModel").value,
       apiKey: $("#apiKey").value,
-      contextBudgetTokens: Number($("#contextBudget").value)
+      contextBudgetTokens: Number($("#contextBudget").value),
+      maxOutputTokens: Number($("#maxOutputTokens").value)
     });
     appState.settings = settings;
     $("#apiKey").value = "";
@@ -203,6 +253,72 @@ $("#saveDocumentButton").addEventListener("click", () => saveArtifact(true));
 els.documentText.addEventListener("input", () => saveArtifact(false));
 els.documentTitle.addEventListener("input", () => saveArtifact(false));
 
+const MAX_ATTACHMENTS = 3;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function renderAttachmentPreview() {
+  els.attachmentPreview.replaceChildren();
+  els.attachmentPreview.classList.toggle("hidden", pendingAttachments.length === 0);
+  pendingAttachments.forEach((attachment, index) => {
+    const item = document.createElement("div");
+    item.className = "attachment-chip";
+    const image = document.createElement("img");
+    image.src = attachment.dataUrl;
+    image.alt = "";
+    const name = document.createElement("span");
+    name.textContent = attachment.name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `Удалить ${attachment.name}`);
+    remove.addEventListener("click", () => {
+      pendingAttachments.splice(index, 1);
+      renderAttachmentPreview();
+    });
+    item.append(image, name, remove);
+    els.attachmentPreview.appendChild(item);
+  });
+}
+
+function addImageFile(file) {
+  if (!file || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    showToast("Поддерживаются изображения PNG, JPEG и WebP.");
+    return Promise.resolve();
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    showToast("Изображение больше 5 МБ — уменьши его и попробуй снова.");
+    return Promise.resolve();
+  }
+  if (pendingAttachments.length >= MAX_ATTACHMENTS) {
+    showToast("Можно добавить не более трёх изображений к одному сообщению.");
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      pendingAttachments.push({ name: file.name || "image", mimeType: file.type, dataUrl: String(reader.result), sizeBytes: file.size });
+      renderAttachmentPreview();
+      resolve();
+    };
+    reader.onerror = () => { showToast("Не удалось прочитать изображение."); resolve(); };
+    reader.readAsDataURL(file);
+  });
+}
+
+$("#attachImageButton").addEventListener("click", () => els.imageInput.click());
+els.imageInput.addEventListener("change", async () => {
+  for (const file of Array.from(els.imageInput.files || [])) await addImageFile(file);
+  els.imageInput.value = "";
+});
+els.chatInput.addEventListener("paste", async (event) => {
+  const files = Array.from(event.clipboardData?.items || [])
+    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+    .map((item) => item.getAsFile()).filter(Boolean);
+  if (!files.length) return;
+  event.preventDefault();
+  for (const file of files) await addImageFile(file);
+});
+
 function typingIndicator() {
   const node = document.createElement("div");
   node.className = "typing-indicator";
@@ -217,26 +333,32 @@ async function submitChat(event) {
   if (!currentProject) return openNewProject();
   try { await flushArtifact(); } catch (error) { showToast(`Документ не сохранён: ${error.message}`); return; }
   const text = els.chatInput.value.trim();
-  if (!text) return;
+  const attachments = [...pendingAttachments];
+  if (!text && attachments.length === 0) return;
   if (!appState.settings.hasApiKey || !appState.settings.model) {
     $("#settingsButton").click();
     showToast("Сначала настрой подключение к модели.");
     return;
   }
   if (!consentedProjects.has(currentProject.id)) {
-    const agreed = window.confirm(`Сообщения этого проекта и выбранные Studio фрагменты архива будут отправляться провайдеру ${appState.settings.model}. Ты разрешаешь сетевой запрос?`);
+    const agreed = window.confirm(`Сообщения проекта, выбранные фрагменты архива и приложенные изображения будут отправлены провайдеру ${appState.settings.model}. Ты разрешаешь сетевой запрос?`);
     if (!agreed) return;
     consentedProjects.add(currentProject.id);
   }
   els.chatInput.value = "";
-  addMessage("user", text);
+  pendingAttachments = [];
+  renderAttachmentPreview();
+  addMessage("user", text || "Пожалуйста, проанализируй прикреплённое изображение.", "", attachments);
   els.sendButton.disabled = true;
   const indicator = typingIndicator();
   try {
-    const result = await window.studio.sendMessage({ projectId: currentProject.id, text });
+    const result = await window.studio.sendMessage({ projectId: currentProject.id, text, attachments });
     indicator.remove();
-    const meta = result.retrievedArchiveIds?.length ? `Найдены фрагменты архива: ${result.retrievedArchiveIds.length}` : "";
-    addMessage("assistant", result.answer, meta);
+    const metaParts = [];
+    if (result.retrievedArchiveIds?.length) metaParts.push(`Найдены фрагменты архива: ${result.retrievedArchiveIds.length}`);
+    if (!result.providerUsageAvailable) metaParts.push(`Оценка входного контекста ≈ ${result.estimatedPromptTokens} токенов · провайдер не сообщил usage`);
+    const meta = metaParts.join(" · ");
+    addMessage("assistant", result.answer, meta, [], result.finishReason, result.usage);
     if (result.checkpointUpdated) showToast("Рабочий отрезок заархивирован, контекст продолжен из контрольной точки.");
     currentProject = await window.studio.loadProject(currentProject.id);
     els.checkpointText.textContent = currentProject.checkpoint || "Контрольная точка появится перед достижением заданного бюджета контекста.";
@@ -255,7 +377,7 @@ async function submitChat(event) {
 }
 els.chatForm.addEventListener("submit", submitChat);
 els.chatInput.addEventListener("keydown", (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     els.chatForm.requestSubmit();
   }

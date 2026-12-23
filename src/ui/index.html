@@ -39,8 +39,10 @@
           <div class="chat-toolbar"><div><span class="live-dot"></span><span id="chatStatus">Рабочая сессия</span></div><button id="archiveButton" class="small-button">Архив <span id="archiveCount">0</span></button></div>
           <div id="messageList" class="message-list"></div>
           <form id="chatForm" class="composer">
-            <textarea id="chatInput" rows="3" placeholder="Расскажи, что делаем дальше…  (Ctrl+Enter — отправить)" required></textarea>
-            <div class="composer-footer"><span>Перед отправкой проверь настройки провайдера.</span><button id="sendButton" type="submit" class="send-button">Отправить <span>↑</span></button></div>
+            <textarea id="chatInput" rows="3" placeholder="Расскажи, что делаем дальше… Можно вставить скриншот (Ctrl+V). (Enter — отправить · Shift+Enter — новая строка)"></textarea>
+            <div id="attachmentPreview" class="attachment-preview hidden" aria-live="polite"></div>
+            <div class="composer-footer"><div class="composer-tools"><button id="attachImageButton" type="button" class="small-button">＋ Изображение</button><input id="imageInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden /><span>До 3 изображений · максимум 5 МБ каждое</span></div><button id="sendButton" type="submit" class="send-button">Отправить <span>↑</span></button></div>
+            <div class="input-language-note">Раскладка переключается в Windows: Win+Пробел. Если в списке только русский, добавь English/Deutsch в Параметры → Время и язык → Язык и регион.</div>
           </form>
         </div>
         <aside class="project-panel">
@@ -72,7 +74,8 @@
       <label>Model ID<input id="apiModel" placeholder="ID модели у вашего провайдера" required /></label>
       <label>API key<input id="apiKey" type="password" placeholder="Вставь ключ; сохранённый ключ не показывается" autocomplete="off" /></label>
       <label>Бюджет контекста (приблизительно, токены)<input id="contextBudget" type="number" min="2000" max="200000" step="1000" /></label>
-      <div class="warning-note">Studio оценивает контекст приблизительно и создаёт контрольную точку до заданного порога. Реальный лимит задаёт провайдер; сначала проверь небольшим тестовым проектом.</div>
+      <label>Максимум токенов в одном ответе<input id="maxOutputTokens" type="number" min="256" max="32768" step="256" /></label>
+      <div class="warning-note">Это два разных лимита: бюджет контекста относится к запросу и checkpoint срабатывает примерно на 65%; максимум ответа задаёт длину одной генерации. Studio оценивает контекст приблизительно, а точные цифры показываются только если их сообщает провайдер. Фактический максимум модели может быть ниже.</div>
       <div class="modal-actions"><button type="button" id="cancelSettingsButton" class="secondary-button">Отмена</button><button type="submit" class="primary-button">Сохранить настройки</button></div>
     </form>
   </dialog>

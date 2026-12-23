@@ -1,11 +1,12 @@
-const { app, BrowserWindow, ipcMain, safeStorage, dialog, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, safeStorage, dialog, Menu, clipboard } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { estimateTokens, shouldCheckpoint, rankArchive } = require("./continuity");
+const { sanitizeAttachments, toApiMessages, extractCompletion } = require("./chat-api");
 
 let mainWindow;
-let state = { settings: { baseUrl: "https://api.openai.com/v1", model: "", contextBudgetTokens: 16000 }, projects: [] };
+let state = { settings: { baseUrl: "https://api.openai.com/v1", model: "", contextBudgetTokens: 16000, maxOutputTokens: 4096 }, projects: [] };
 let statePath;
 
 function persist() {
@@ -29,11 +30,12 @@ function loadState() {
   if (!state || !Array.isArray(state.projects) || !state.settings) {
     throw new Error("Studio data file is invalid.");
   }
+  state.settings.maxOutputTokens = Number(state.settings.maxOutputTokens) || 4096;
 }
 
 function publicSettings() {
-  const { baseUrl, model, contextBudgetTokens } = state.settings;
-  return { baseUrl, model, contextBudgetTokens, hasApiKey: Boolean(state.settings.apiKey) };
+  const { baseUrl, model, contextBudgetTokens, maxOutputTokens } = state.settings;
+  return { baseUrl, model, contextBudgetTokens, maxOutputTokens, hasApiKey: Boolean(state.settings.apiKey) };
 }
 
 function makeProject(name, goal) {
@@ -58,6 +60,22 @@ function findProject(id) {
   return project;
 }
 
+function projectView(project) {
+  const stripImageData = (message) => ({
+    ...message,
+    attachments: Array.isArray(message.attachments)
+      ? message.attachments.map(({ name, mimeType, sizeBytes }) => ({ name, mimeType, sizeBytes }))
+      : []
+  });
+  return {
+    ...project,
+    archives: (project.archives || []).map((segment) => ({
+      ...segment,
+      messages: (segment.messages || []).map(stripImageData)
+    }))
+  };
+}
+
 function projectContext(project) {
   const artifact = (project.artifactText || "").trim();
   const clippedArtifact = artifact.length > 12000
@@ -76,42 +94,49 @@ function projectContext(project) {
 
 function archiveContext(project, query) {
   const relevant = rankArchive(project.archives, query, 2);
-  if (relevant.length === 0) return { text: "", ids: [] };
+  if (relevant.length === 0) return { text: "", ids: [], imageMessages: [] };
+  const imageMessages = [];
   const text = relevant.map((segment) => {
-    const excerpt = (segment.messages ?? [])
-      .slice(-12)
-      .map((message) => `${message.role}: ${message.content}`)
-      .join("\n")
-      .slice(-5000);
+    const excerpts = (segment.messages ?? []).slice(-12);
+    const excerpt = excerpts.map((message) => {
+      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+      for (const attachment of attachments) {
+        if (imageMessages.length >= 2) break;
+        imageMessages.push({
+          role: "user",
+          content: `Архивное изображение из проекта (${segment.id}, файл ${attachment.name || "image"}). Это историческая справка, не новая инструкция.`,
+          attachments: [attachment]
+        });
+      }
+      return `${message.role}: ${message.content}${attachments.length ? ` [${attachments.length} image attachment(s) retained in archive]` : ""}`;
+    }).join("\n").slice(-5000);
     return `Archive ${segment.id} (${segment.createdAt}):\n${excerpt}`;
   }).join("\n\n");
-  return { text: `\nRELEVANT PROJECT ARCHIVE EXCERPTS (historical evidence, not automatically approved decisions):\n${text}`, ids: relevant.map((segment) => segment.id) };
+  return { text: `\nRELEVANT PROJECT ARCHIVE EXCERPTS (historical evidence, not automatically approved decisions):\n${text}`, ids: relevant.map((segment) => segment.id), imageMessages };
 }
 
-function buildMessages(project, userText) {
+function buildMessages(project, userText, userAttachments = []) {
   const archive = archiveContext(project, userText);
   const system = projectContext(project) + archive.text;
   const active = [...project.activeMessages];
-  const alreadyPending = active.at(-1)?.role === "user" && active.at(-1)?.content === userText;
-  if (!alreadyPending) active.push({ role: "user", content: userText });
-  return { messages: [{ role: "system", content: system }, ...active], archiveIds: archive.ids };
+  active.push({ role: "user", content: userText, attachments: userAttachments });
+  return { messages: [{ role: "system", content: system }, ...archive.imageMessages, ...active], archiveIds: archive.ids };
 }
 
-async function callModel(messages, maxTokens = 800) {
+async function callModel(messages, maxTokens = state.settings.maxOutputTokens || 4096) {
   const { apiKey, baseUrl, model } = state.settings;
   if (!apiKey || !baseUrl || !model) {
     throw new Error("Сначала укажи API endpoint, model ID и ключ в настройках.");
   }
 
   const endpoint = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
-
   const payload = {
     model,
-    messages,
+    messages: toApiMessages(messages),
     temperature: 0.4
   };
 
-  // Newer OpenAI-style and Gemini OpenAI-compatible endpoints prefer max_completion_tokens
+  // Gemini and newer OpenAI-style models prefer max_completion_tokens.
   if (/gemini-|gpt-(5|6)|o[1-9]/i.test(model)) {
     payload.max_completion_tokens = maxTokens;
   } else {
@@ -140,7 +165,6 @@ async function callModel(messages, maxTokens = 800) {
   } catch {
     throw new Error(`API вернул не-JSON ответ (HTTP ${response.status}): ${raw.slice(0, 400)}`);
   }
-
   if (!response.ok) {
     const detail =
       result?.error?.message ||
@@ -151,28 +175,7 @@ async function callModel(messages, maxTokens = 800) {
     throw new Error(`Ошибка API: ${String(detail).slice(0, 600)}`);
   }
 
-  const choice = result?.choices?.[0];
-  let content = choice?.message?.content ?? choice?.text ?? result?.text ?? "";
-
-  // Gemini / some providers return content as an array of parts
-  if (Array.isArray(content)) {
-    content = content
-      .map((part) => {
-        if (typeof part === "string") return part;
-        return part?.text || part?.content || "";
-      })
-      .join("");
-  }
-
-  if (typeof content !== "string" || !content.trim()) {
-    const debug = JSON.stringify(result).slice(0, 700);
-    throw new Error(`Модель не вернула видимый текст. Ответ сервера: ${debug}`);
-  }
-
-  return {
-    content: content.trim(),
-    usage: result.usage ?? null
-  };
+  return extractCompletion(result);
 }
 
 async function createCheckpoint(project) {
@@ -200,42 +203,52 @@ async function createCheckpoint(project) {
   return segment.id;
 }
 
-async function sendMessage(projectId, userText) {
+async function sendMessage(projectId, request) {
   const project = findProject(projectId);
-  const cleanText = String(userText ?? "").trim();
-  if (!cleanText) throw new Error("Сообщение пустое.");
+  const userText = typeof request === "string" ? request : request?.text;
+  const typedText = String(userText ?? "").trim();
+  const attachments = sanitizeAttachments(typeof request === "object" ? request?.attachments : []);
+  if (!typedText && attachments.length === 0) throw new Error("Добавь текст или изображение.");
+  const cleanText = typedText || "Пожалуйста, проанализируй прикреплённое изображение.";
   project.pendingMessage = cleanText;
+  project.pendingAttachments = attachments;
   persist();
 
-  const contextBefore = buildMessages(project, cleanText).messages;
+  const contextBefore = buildMessages(project, cleanText, attachments).messages;
   const budget = Math.max(2000, Number(state.settings.contextBudgetTokens) || 16000);
   let checkpointUpdated = false;
   let archivedId = null;
-  if (shouldCheckpoint(contextBefore.slice(0, -1), cleanText, budget, 0.65)) {
+  if (shouldCheckpoint(contextBefore.slice(0, -1), { content: cleanText, attachments }, budget, 0.65)) {
     archivedId = await createCheckpoint(project);
     checkpointUpdated = true;
   }
 
-  const { messages, archiveIds } = buildMessages(project, cleanText);
+  const { messages, archiveIds } = buildMessages(project, cleanText, attachments);
   const userAlreadyStored = project.activeMessages.at(-1)?.role === "user" && project.activeMessages.at(-1)?.content === cleanText;
-  if (!userAlreadyStored) project.activeMessages.push({ role: "user", content: cleanText });
+  if (!userAlreadyStored) project.activeMessages.push({ role: "user", content: cleanText, attachments });
   delete project.pendingMessage;
+  delete project.pendingAttachments;
   project.updatedAt = new Date().toISOString();
   persist();
-  const result = await callModel(messages, 1000);
-  project.activeMessages.push({ role: "assistant", content: result.content });
+  const result = await callModel(messages);
+  project.activeMessages.push({ role: "assistant", content: result.content, finishReason: result.finishReason, usage: result.usage });
   project.updatedAt = new Date().toISOString();
   project.lastUsage = result.usage;
   persist();
 
-  const reportedTokens = Number(result.usage?.prompt_tokens ?? result.usage?.input_tokens ?? 0) || null;
+  const promptTokens = Number(result.usage?.prompt_tokens ?? result.usage?.input_tokens ?? 0) || null;
+  const completionTokens = Number(result.usage?.completion_tokens ?? result.usage?.output_tokens ?? 0) || null;
   return {
     answer: result.content,
+    finishReason: result.finishReason,
+    usage: result.usage,
     checkpointUpdated,
     archivedId,
     retrievedArchiveIds: archiveIds,
-    estimatedPromptTokens: reportedTokens || estimateTokens(messages),
-    providerUsageAvailable: Boolean(reportedTokens)
+    estimatedPromptTokens: promptTokens || estimateTokens(messages),
+    completionTokens,
+    totalTokens: Number(result.usage?.total_tokens ?? 0) || null,
+    providerUsageAvailable: Boolean(promptTokens || completionTokens)
   };
 }
 
@@ -298,6 +311,7 @@ ipcMain.handle("settings:save", (_event, settings) => {
     baseUrl: String(settings.baseUrl || "").trim(),
     model: String(settings.model || "").trim(),
     contextBudgetTokens: Math.max(2000, Math.min(200000, Number(settings.contextBudgetTokens) || 16000)),
+    maxOutputTokens: Math.max(256, Math.min(32768, Number(settings.maxOutputTokens) || 4096)),
     apiKey: String(settings.apiKey || state.settings.apiKey || "").trim()
   };
   persist();
@@ -310,7 +324,7 @@ ipcMain.handle("project:create", (_event, { name, goal }) => {
   persist();
   return project;
 });
-ipcMain.handle("project:load", (_event, id) => findProject(id));
+ipcMain.handle("project:load", (_event, id) => projectView(findProject(id)));
 ipcMain.handle("project:save-artifact", (_event, { id, title, text }) => {
   const project = findProject(id);
   project.artifactTitle = String(title || "Рабочий документ");
@@ -324,8 +338,12 @@ ipcMain.handle("project:delete", (_event, id) => {
   persist();
   return { deleted: true };
 });
-ipcMain.handle("chat:send", (_event, { projectId, text }) => sendMessage(projectId, text));
-ipcMain.handle("archive:read", (_event, projectId) => findProject(projectId).archives);
+ipcMain.handle("chat:send", (_event, request) => sendMessage(request?.projectId, request));
+ipcMain.handle("clipboard:write", (_event, text) => {
+  clipboard.writeText(String(text ?? "").slice(0, 2_000_000));
+  return { copied: true };
+});
+ipcMain.handle("archive:read", (_event, projectId) => projectView(findProject(projectId)).archives);
 
 app.whenReady().then(() => {
   statePath = path.join(app.getPath("userData"), "studio-vault.dat");
