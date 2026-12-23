@@ -322,7 +322,7 @@ els.chatInput.addEventListener("paste", async (event) => {
 function typingIndicator() {
   const node = document.createElement("div");
   node.className = "typing-indicator";
-  node.innerHTML = "ASMF готовит ответ и сохраняет проект <span>•••</span>";
+  node.innerHTML = "Жду ответ модели (иногда до 2 минут); проект сохраняется <span>•••</span>";
   els.messageList.appendChild(node);
   els.messageList.scrollTop = els.messageList.scrollHeight;
   return node;

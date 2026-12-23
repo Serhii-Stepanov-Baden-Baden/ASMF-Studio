@@ -4,6 +4,7 @@ const {
   sanitizeAttachments,
   toApiMessages,
   extractCompletion,
+  connectionErrorMessage,
   MAX_IMAGE_BYTES
 } = require("../src/chat-api");
 
@@ -51,4 +52,11 @@ test("extracts text from Gemini-compatible alternative response content shapes",
   });
   assert.equal(completion.content, "Gemini reply");
   assert.equal(completion.finishReason, "stop");
+});
+
+test("explains request timeout separately from invalid credentials or connection errors", () => {
+  const timeout = connectionErrorMessage({ name: "TimeoutError", message: "The operation was aborted due to timeout" }, 120000);
+  assert.match(timeout, /120 секунд/);
+  assert.match(timeout, /не обязательно ошибка API-ключа/);
+  assert.match(connectionErrorMessage(new Error("offline"), 120000), /offline/);
 });

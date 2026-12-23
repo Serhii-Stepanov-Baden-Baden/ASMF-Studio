@@ -55,10 +55,20 @@ function extractCompletion(result) {
   };
 }
 
+function connectionErrorMessage(error, timeoutMs) {
+  const detail = `${error?.name || ""} ${error?.message || error || ""}`;
+  if (/timeout|timed out|abort/i.test(detail)) {
+    const seconds = Math.round(timeoutMs / 1000);
+    return `Модель не ответила за ${seconds} секунд; запрос был остановлен по таймауту. Это не обязательно ошибка API-ключа. Проверь подключение и повтори запрос — сообщение и проект сохранены.`;
+  }
+  return `Не удалось связаться с API: ${String(error?.message || error || "неизвестная сетевая ошибка")}`;
+}
+
 module.exports = {
   MAX_ATTACHMENTS,
   MAX_IMAGE_BYTES,
   sanitizeAttachments,
   toApiMessages,
-  extractCompletion
+  extractCompletion,
+  connectionErrorMessage
 };

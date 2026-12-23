@@ -3,11 +3,12 @@ const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { estimateTokens, shouldCheckpoint, rankArchive } = require("./continuity");
-const { sanitizeAttachments, toApiMessages, extractCompletion } = require("./chat-api");
+const { sanitizeAttachments, toApiMessages, extractCompletion, connectionErrorMessage } = require("./chat-api");
 
 let mainWindow;
 let state = { settings: { baseUrl: "https://api.openai.com/v1", model: "", contextBudgetTokens: 16000, maxOutputTokens: 4096 }, projects: [] };
 let statePath;
+const API_TIMEOUT_MS = 120000;
 
 function persist() {
   if (!safeStorage.isEncryptionAvailable()) {
@@ -152,10 +153,10 @@ async function callModel(messages, maxTokens = state.settings.maxOutputTokens ||
         "Content-Type": "application/json"
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(90000)
+      signal: AbortSignal.timeout(API_TIMEOUT_MS)
     });
   } catch (error) {
-    throw new Error(`Не удалось связаться с API: ${error.message}`);
+    throw new Error(connectionErrorMessage(error, API_TIMEOUT_MS));
   }
 
   const raw = await response.text();
