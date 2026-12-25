@@ -17,6 +17,23 @@ test("checkpoints before the configured context budget is exceeded", () => {
   assert.equal(shouldCheckpoint([{ role: "user", content: "short" }], "next", 100, 0.5), false);
 });
 
+test("uses provider-reported usage so checkpoint is not delayed by the local text estimate", () => {
+  const messages = [
+    { role: "system", content: "project instructions" },
+    { role: "user", content: "question" },
+    { role: "assistant", content: "answer" },
+    { role: "user", content: "follow-up" }
+  ];
+  assert.equal(shouldCheckpoint(messages, "next", 4000, 0.65, {
+    prompt_tokens: 2400,
+    completion_tokens: 300
+  }), true);
+  assert.equal(shouldCheckpoint(messages, "next", 4000, 0.65, {
+    prompt_tokens: 1000,
+    completion_tokens: 200
+  }), false);
+});
+
 test("reserves context budget for attached images", () => {
   const textOnly = estimateTokens([{ role: "user", content: "Look at this" }]);
   const withImage = estimateTokens([{ role: "user", content: "Look at this", attachments: [{ dataUrl: "data:image/png;base64,..." }] }]);

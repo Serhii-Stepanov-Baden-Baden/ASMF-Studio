@@ -51,6 +51,18 @@ test("checkpoint generation gives Gemini Helium a larger concise-output budget a
   assert.match(main, /Модель оборвала контрольную точку по лимиту генерации/);
 });
 
+test("checkpoint threshold uses provider usage and retry repeats the checkpoint check", () => {
+  assert.match(main, /project\.lastUsage\s*\n\s*\);/);
+  assert.match(main, /if \(checkpointDue\(project, userMessage\.content, userMessage\.attachments \|\| \[\], userMessage\.id\)\)/);
+  assert.match(main, /project\.lastUsage = null/);
+});
+
+test("application version is exposed and visible in the sidebar", () => {
+  assert.match(main, /version: app\.getVersion\(\)/);
+  assert.match(html, /id="appVersion"/);
+  assert.match(renderer, /Версия \$\{appState\?\.version/);
+});
+
 test("Enter sends, Shift+Enter inserts a newline, and Windows input-language help is visible", () => {
   assert.match(renderer, /event\.key === "Enter" && !event\.shiftKey && !event\.isComposing/);
   assert.match(html, /Enter — отправить · Shift\+Enter — новая строка/);

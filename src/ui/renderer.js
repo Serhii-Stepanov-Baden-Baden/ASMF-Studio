@@ -4,7 +4,7 @@ const els = {
   messageList: $("#messageList"), chatForm: $("#chatForm"), chatInput: $("#chatInput"), sendButton: $("#sendButton"),
   projectGoal: $("#projectGoal"), checkpointText: $("#checkpointText"), documentTitle: $("#documentTitle"), documentText: $("#documentText"),
   documentSaveStatus: $("#documentSaveStatus"), archiveCount: $("#archiveCount"), providerBadge: $("#providerBadge"), chatStatus: $("#chatStatus"), toast: $("#toast"),
-  attachmentPreview: $("#attachmentPreview"), imageInput: $("#imageInput")
+  attachmentPreview: $("#attachmentPreview"), imageInput: $("#imageInput"), appVersion: $("#appVersion")
 };
 let appState;
 let currentProject;
@@ -163,6 +163,7 @@ function renderProjects() {
 }
 
 function renderSettingsBadge() {
+  if (els.appVersion) els.appVersion.textContent = `Версия ${appState?.version || "неизвестна"}`;
   const configured = appState?.settings?.hasApiKey && appState?.settings?.model;
   els.providerBadge.textContent = configured ? `Модель · ${appState.settings.model}` : "Модель не настроена";
 }

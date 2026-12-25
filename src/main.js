@@ -218,9 +218,22 @@ async function createCheckpoint(project) {
   project.archives.push(segment);
   project.checkpoint = result.content;
   project.activeMessages = [];
+  project.lastUsage = null;
   project.updatedAt = new Date().toISOString();
   persist();
   return segment.id;
+}
+
+function checkpointDue(project, userText, attachments, existingMessageId = null) {
+  const contextBefore = buildMessages(project, userText, attachments, existingMessageId).messages;
+  const budget = Math.max(2000, Number(state.settings.contextBudgetTokens) || 16000);
+  return shouldCheckpoint(
+    contextBefore.slice(0, -1),
+    { content: userText, attachments },
+    budget,
+    0.65,
+    project.lastUsage
+  );
 }
 
 function messageIdFrom(request) {
@@ -267,11 +280,9 @@ async function sendMessage(projectId, request) {
   project.pendingAttachments = attachments;
   persist();
 
-  const contextBefore = buildMessages(project, cleanText, attachments).messages;
-  const budget = Math.max(2000, Number(state.settings.contextBudgetTokens) || 16000);
   let checkpointUpdated = false;
   let archivedId = null;
-  if (shouldCheckpoint(contextBefore.slice(0, -1), { content: cleanText, attachments }, budget, 0.65)) {
+  if (checkpointDue(project, cleanText, attachments)) {
     try {
       archivedId = await createCheckpoint(project);
       checkpointUpdated = true;
@@ -326,6 +337,8 @@ async function sendMessage(projectId, request) {
 async function retryMessage(projectId, messageId) {
   const project = findProject(projectId);
   const userMessage = getRetryableMessage(project.activeMessages, messageId);
+  let checkpointUpdated = false;
+  let archivedId = null;
   userMessage.deliveryStatus = "sending";
   delete userMessage.deliveryError;
   userMessage.updatedAt = new Date().toISOString();
@@ -336,6 +349,11 @@ async function retryMessage(projectId, messageId) {
   let archiveIds;
   let messages;
   try {
+    if (checkpointDue(project, userMessage.content, userMessage.attachments || [], userMessage.id)) {
+      archivedId = await createCheckpoint(project);
+      checkpointUpdated = true;
+      project.activeMessages.push(userMessage);
+    }
     ({ messages, archiveIds } = buildMessages(project, userMessage.content, userMessage.attachments || [], userMessage.id));
     result = await callModel(messages);
   } catch (error) {
@@ -357,6 +375,8 @@ async function retryMessage(projectId, messageId) {
     answer: result.content,
     finishReason: result.finishReason,
     usage: result.usage,
+    checkpointUpdated,
+    archivedId,
     retrievedArchiveIds: archiveIds,
     estimatedPromptTokens: promptTokens || estimateTokens(messages),
     completionTokens,
@@ -413,6 +433,7 @@ function installApplicationMenu() {
 }
 
 ipcMain.handle("app:state", () => ({
+  version: app.getVersion(),
   settings: publicSettings(),
   projects: state.projects.map(({ id, name, goal, updatedAt, archives, checkpoint }) => ({
     id, name, goal, updatedAt, archiveCount: archives.length, checkpoint

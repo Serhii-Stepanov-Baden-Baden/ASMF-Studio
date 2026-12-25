@@ -17,13 +17,18 @@ function estimateTokens(messages) {
   return Math.ceil(text.length / 3.5) + imageReserve;
 }
 
-function shouldCheckpoint(messages, nextUserText, budgetTokens, threshold = 0.65) {
-  if (!Array.isArray(messages) || messages.length < 4) return false;
+function shouldCheckpoint(messages, nextUserText, budgetTokens, threshold = 0.65, previousUsage = null) {
+  if (!Array.isArray(messages) || messages.length < 2) return false;
   const nextMessage = typeof nextUserText === "object" && nextUserText !== null
     ? { role: "user", ...nextUserText }
     : { role: "user", content: nextUserText };
   const projected = estimateTokens([...messages, nextMessage]);
-  return projected >= Math.floor(budgetTokens * threshold);
+  const previousPrompt = Number(previousUsage?.prompt_tokens ?? previousUsage?.input_tokens ?? 0);
+  const previousCompletion = Number(previousUsage?.completion_tokens ?? previousUsage?.output_tokens ?? 0);
+  const providerProjected = previousPrompt > 0
+    ? previousPrompt + previousCompletion + estimateTokens([nextMessage])
+    : 0;
+  return Math.max(projected, providerProjected) >= Math.floor(budgetTokens * threshold);
 }
 
 function terms(text) {
