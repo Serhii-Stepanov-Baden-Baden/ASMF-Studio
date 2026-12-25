@@ -45,6 +45,12 @@ test("HTTP 503 remains visible as a temporary service failure, not a key diagnos
   assert.match(main, /Сообщение и вложения сохранены/);
 });
 
+test("checkpoint generation gives Gemini Helium a larger concise-output budget and rejects truncation", () => {
+  assert.match(main, /payload\.reasoning_effort = options\.reasoningEffort/);
+  assert.match(main, /callModel\(checkpointPrompt, 2048, \{ reasoningEffort: "minimal" \}\)/);
+  assert.match(main, /Модель оборвала контрольную точку по лимиту генерации/);
+});
+
 test("Enter sends, Shift+Enter inserts a newline, and Windows input-language help is visible", () => {
   assert.match(renderer, /event\.key === "Enter" && !event\.shiftKey && !event\.isComposing/);
   assert.match(html, /Enter — отправить · Shift\+Enter — новая строка/);

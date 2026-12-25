@@ -38,6 +38,7 @@ function toApiMessages(messages) {
 
 function extractCompletion(result) {
   const choice = result?.choices?.[0];
+  const finishReason = choice?.finish_reason ?? null;
   let content = choice?.message?.content ?? choice?.text ?? result?.text ?? "";
   if (Array.isArray(content)) {
     content = content.map((part) => {
@@ -46,12 +47,15 @@ function extractCompletion(result) {
     }).join("");
   }
   if (typeof content !== "string" || !content.trim()) {
+    if (/length/i.test(String(finishReason || ""))) {
+      throw new Error("Модель исчерпала лимит генерации, не успев выдать видимый текст (finish_reason=length). Это не ошибка API-ключа; сообщение сохранено. Попробуй повторить запрос с меньшим объёмом контекста или увеличенным максимумом ответа.");
+    }
     throw new Error(`Модель не вернула видимый текст. Ответ сервера: ${JSON.stringify(result).slice(0, 700)}`);
   }
   return {
     content,
     usage: result.usage ?? null,
-    finishReason: choice?.finish_reason ?? null
+    finishReason
   };
 }
 

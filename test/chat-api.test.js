@@ -54,6 +54,13 @@ test("extracts text from Gemini-compatible alternative response content shapes",
   assert.equal(completion.finishReason, "stop");
 });
 
+test("explains an empty completion stopped by the generation length limit", () => {
+  assert.throws(() => extractCompletion({
+    choices: [{ message: { role: "assistant" }, finish_reason: "length" }],
+    usage: { prompt_tokens: 9255, completion_tokens: 0, total_tokens: 10361 }
+  }), /лимит генерации.*finish_reason=length.*не ошибка API-ключа/);
+});
+
 test("explains request timeout separately from invalid credentials or connection errors", () => {
   const timeout = connectionErrorMessage({ name: "TimeoutError", message: "The operation was aborted due to timeout" }, 120000);
   assert.match(timeout, /120 секунд/);

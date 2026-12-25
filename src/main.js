@@ -135,7 +135,7 @@ function buildMessages(project, userText, userAttachments = [], existingMessageI
   return { messages: [{ role: "system", content: system }, ...archive.imageMessages, ...active], archiveIds: archive.ids };
 }
 
-async function callModel(messages, maxTokens = state.settings.maxOutputTokens || 4096) {
+async function callModel(messages, maxTokens = state.settings.maxOutputTokens || 4096, options = {}) {
   const { apiKey, baseUrl, model } = state.settings;
   if (!apiKey || !baseUrl || !model) {
     throw new Error("Сначала укажи API endpoint, model ID и ключ в настройках.");
@@ -153,6 +153,9 @@ async function callModel(messages, maxTokens = state.settings.maxOutputTokens ||
     payload.max_completion_tokens = maxTokens;
   } else {
     payload.max_tokens = maxTokens;
+  }
+  if (/^gemini-helium$/i.test(model) && options.reasoningEffort) {
+    payload.reasoning_effort = options.reasoningEffort;
   }
 
   let response;
@@ -206,7 +209,12 @@ async function createCheckpoint(project) {
       content: `Project name: ${project.name}\nProject goal: ${project.goal}\nCurrent document title: ${project.artifactTitle}\nCurrent document excerpt: ${(project.artifactText || "").slice(-5000)}\nExisting checkpoint: ${project.checkpoint || "none"}\n\nConversation segment to archive:\n${segment.messages.map((m) => `${m.role}: ${m.content}`).join("\n\n")}`
     }
   ];
-  const result = await callModel(checkpointPrompt, 1100);
+  // A checkpoint is a concise summary, not a task that benefits from long hidden reasoning.
+  // Reserve more visible-output room so reasoning does not consume the whole small cap.
+  const result = await callModel(checkpointPrompt, 2048, { reasoningEffort: "minimal" });
+  if (/length/i.test(String(result.finishReason || ""))) {
+    throw new Error("Модель оборвала контрольную точку по лимиту генерации. Архив не изменён; повтори запрос позже или уменьши объём текущего контекста.");
+  }
   project.archives.push(segment);
   project.checkpoint = result.content;
   project.activeMessages = [];
