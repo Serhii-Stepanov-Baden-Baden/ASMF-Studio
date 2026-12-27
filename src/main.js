@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { estimateTokens, shouldCheckpoint, rankArchive } = require("./continuity");
 const { sanitizeAttachments, toApiMessages, extractCompletion, connectionErrorMessage } = require("./chat-api");
-const { getRetryableMessage, recoverInterruptedMessages } = require("./chat-state");
+const { getRetryableMessage, messagesForCheckpoint, recoverInterruptedMessages } = require("./chat-state");
 
 let mainWindow;
 let state = { settings: { baseUrl: "https://api.openai.com/v1", model: "", contextBudgetTokens: 16000, maxOutputTokens: 4096 }, projects: [] };
@@ -193,11 +193,14 @@ async function callModel(messages, maxTokens = state.settings.maxOutputTokens ||
   return extractCompletion(result);
 }
 
-async function createCheckpoint(project) {
+async function createCheckpoint(project, carryForwardMessageId = null) {
+  const carryForwardMessage = carryForwardMessageId
+    ? project.activeMessages.find((message) => message.id === carryForwardMessageId) || null
+    : null;
   const segment = {
     id: new Date().toISOString(),
     createdAt: new Date().toISOString(),
-    messages: [...project.activeMessages]
+    messages: messagesForCheckpoint(project.activeMessages, carryForwardMessageId)
   };
   const checkpointPrompt = [
     {
@@ -217,7 +220,7 @@ async function createCheckpoint(project) {
   }
   project.archives.push(segment);
   project.checkpoint = result.content;
-  project.activeMessages = [];
+  project.activeMessages = carryForwardMessage ? [carryForwardMessage] : [];
   project.lastUsage = null;
   project.updatedAt = new Date().toISOString();
   persist();
@@ -350,9 +353,8 @@ async function retryMessage(projectId, messageId) {
   let messages;
   try {
     if (checkpointDue(project, userMessage.content, userMessage.attachments || [], userMessage.id)) {
-      archivedId = await createCheckpoint(project);
+      archivedId = await createCheckpoint(project, userMessage.id);
       checkpointUpdated = true;
-      project.activeMessages.push(userMessage);
     }
     ({ messages, archiveIds } = buildMessages(project, userMessage.content, userMessage.attachments || [], userMessage.id));
     result = await callModel(messages);

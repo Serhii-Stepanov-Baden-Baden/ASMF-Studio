@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { getRetryableMessage, recoverInterruptedMessages } = require("../src/chat-state");
+const { getRetryableMessage, messagesForCheckpoint, recoverInterruptedMessages } = require("../src/chat-state");
 
 test("retry returns the original last failed user turn with its exact attachments", () => {
   const attachments = [{ name: "screen.png", mimeType: "image/png", dataUrl: "data:image/png;base64,abc" }];
@@ -17,6 +17,13 @@ test("retry rejects a missing, non-failed, or non-last turn so it cannot duplica
   assert.throws(() => getRetryableMessage([failed, later], failed.id), /только последнее/);
   assert.throws(() => getRetryableMessage([{ ...failed, deliveryStatus: "sent" }], failed.id), /только последнее/);
   assert.throws(() => getRetryableMessage([failed], "missing_123"), /только последнее/);
+});
+
+test("checkpoint snapshot excludes the failed turn being retried but preserves earlier context", () => {
+  const earlier = { id: "earlier_123", role: "assistant", content: "Контекст проекта" };
+  const retrying = { id: "retrying_123", role: "user", content: "Текущий запрос" };
+  assert.deepEqual(messagesForCheckpoint([earlier, retrying], retrying.id), [earlier]);
+  assert.deepEqual(messagesForCheckpoint([earlier, retrying]), [earlier, retrying]);
 });
 
 test("startup migration converts a pending prompt into one recoverable failed message and keeps its image", () => {

@@ -8,6 +8,7 @@ const html = fs.readFileSync(path.join(root, "src/ui/index.html"), "utf8");
 const renderer = fs.readFileSync(path.join(root, "src/ui/renderer.js"), "utf8");
 const main = fs.readFileSync(path.join(root, "src/main.js"), "utf8");
 const preload = fs.readFileSync(path.join(root, "src/preload.js"), "utf8");
+const styles = fs.readFileSync(path.join(root, "src/ui/styles.css"), "utf8");
 
 test("UI exposes independent context and response token limits", () => {
   assert.match(html, /id="contextBudget"/);
@@ -55,6 +56,17 @@ test("checkpoint threshold uses provider usage and retry repeats the checkpoint 
   assert.match(main, /project\.lastUsage\s*\n\s*\);/);
   assert.match(main, /if \(checkpointDue\(project, userMessage\.content, userMessage\.attachments \|\| \[\], userMessage\.id\)\)/);
   assert.match(main, /project\.lastUsage = null/);
+});
+
+test("retry checkpoint excludes the message being retried and keeps it active once", () => {
+  assert.match(main, /async function createCheckpoint\(project, carryForwardMessageId = null\)/);
+  assert.match(main, /messages: messagesForCheckpoint\(project\.activeMessages, carryForwardMessageId\)/);
+  assert.match(main, /project\.activeMessages = carryForwardMessage \? \[carryForwardMessage\] : \[\]/);
+  assert.match(main, /createCheckpoint\(project, userMessage\.id\)/);
+});
+
+test("checkpoint card wraps long unbroken text instead of requiring horizontal scrolling", () => {
+  assert.match(styles, /\.checkpoint-card\{[^}]*overflow-wrap:anywhere[^}]*word-break:break-word/);
 });
 
 test("application version is exposed and visible in the sidebar", () => {

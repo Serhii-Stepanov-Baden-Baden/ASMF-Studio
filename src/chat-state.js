@@ -9,6 +9,11 @@ function getRetryableMessage(activeMessages, messageId) {
   return message;
 }
 
+function messagesForCheckpoint(activeMessages, excludedMessageId = null) {
+  const messages = Array.isArray(activeMessages) ? activeMessages : [];
+  return messages.filter((message) => !excludedMessageId || message.id !== excludedMessageId);
+}
+
 function recoverInterruptedMessages(projects, createId = () => crypto.randomUUID()) {
   let recovered = false;
   for (const project of Array.isArray(projects) ? projects : []) {
@@ -38,4 +43,4 @@ function recoverInterruptedMessages(projects, createId = () => crypto.randomUUID
   return recovered;
 }
 
-module.exports = { getRetryableMessage, recoverInterruptedMessages };
+module.exports = { getRetryableMessage, messagesForCheckpoint, recoverInterruptedMessages };
