@@ -167,6 +167,7 @@ test("checkpoint card wraps long unbroken text instead of requiring horizontal s
 test("application version is exposed and visible in the sidebar", () => {
   assert.match(main, /version: app\.getVersion\(\)/);
   assert.match(html, /id="appVersion"/);
+  assert.match(html, /Developer: Serhii Stepanov/);
   assert.match(renderer, /Версия \$\{appState\?\.version/);
 });
 

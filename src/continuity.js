@@ -16,14 +16,15 @@ function messageText(message) {
 // Conservative approximation only; use provider-reported usage when available.
 function estimateTokens(messages) {
   if (!Array.isArray(messages)) return Math.ceil(String(messages ?? "").length / 3.5);
-  const text = messages.map(messageText).join(" ");
+  // Local document units are for retrieval; the API receives only bounded excerpts.
+  const text = messages.map((message) => String(message?.content ?? "")).join(" ");
   // Image token costs vary by provider and resolution; reserve a conservative estimate per image.
   const imageReserve = messages.reduce((sum, message) => sum + (Array.isArray(message.attachments)
     ? message.attachments.filter((attachment) => attachment.kind !== "document").length * 1024
     : 0), 0);
-  // Document excerpts are bounded to 7,000 characters per message in the API payload.
+  // Reserve for up to 7,000 excerpt characters plus filenames, locators, and prompt labels.
   const documentReserve = messages.reduce((sum, message) => sum + (Array.isArray(message.attachments)
-    && message.attachments.some((attachment) => attachment.kind === "document") ? Math.ceil(7000 / 3.5) : 0), 0);
+    && message.attachments.some((attachment) => attachment.kind === "document") ? 2600 : 0), 0);
   return Math.ceil(text.length / 3.5) + imageReserve + documentReserve;
 }
 

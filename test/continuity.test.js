@@ -47,6 +47,21 @@ test("reserves context budget for bounded document excerpts", () => {
   assert.ok(withDocument >= textOnly + 2000);
 });
 
+test("checkpoint estimate ignores full local document units beyond the bounded API excerpt", () => {
+  const largeDocument = "project detail ".repeat(3600);
+  const previousMessages = [
+    { role: "system", content: "Project instructions." },
+    { role: "user", content: "Read this document", attachments: [{
+      kind: "document",
+      units: [{ locator: "pages 1-60", text: largeDocument }]
+    }] }
+  ];
+
+  assert.ok(largeDocument.length > 50_000);
+  assert.ok(estimateTokens(previousMessages) < 3_000);
+  assert.equal(shouldCheckpoint(previousMessages, "One short follow-up", 16_000, 0.65), false);
+});
+
 test("retrieves a relevant archived segment and skips unrelated ones", () => {
   const segments = [
     { id: "book", messages: [{ role: "user", content: "The author approved the ending of chapter three." }] },
