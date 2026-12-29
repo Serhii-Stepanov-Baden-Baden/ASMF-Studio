@@ -16,6 +16,14 @@ test("UI exposes independent context and response token limits", () => {
   assert.match(renderer, /maxOutputTokens: Number\(\$\("#maxOutputTokens"\)\.value\)/);
 });
 
+test("main stylesheet is linked and contains the base application layout", () => {
+  assert.match(html, /<link rel="stylesheet" href="styles\.css"/);
+  for (const selector of [".app-shell", ".sidebar", ".main-area", ".workspace", ".composer"]) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(styles, new RegExp(`${escaped}\\s*\\{`), `missing base style for ${selector}`);
+  }
+});
+
 test("chat supports image and document attachments through the plus menu and file drop", () => {
   assert.match(html, /id="attachmentMenuButton"/);
   assert.match(html, /id="chooseImagesButton"/);
