@@ -1,5 +1,6 @@
 const crypto = require("node:crypto");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_FILES_PER_IMPORT = 5;
@@ -267,11 +268,12 @@ function capUnits(units) {
 async function extractPdf(buffer) {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const standardFontDir = path.resolve(path.dirname(require.resolve("pdfjs-dist/legacy/build/pdf.mjs")), "../../standard_fonts") + path.sep;
+  const standardFontDataUrl = pathToFileURL(standardFontDir).href;
   const task = pdfjs.getDocument({
     data: new Uint8Array(buffer),
     isEvalSupported: false,
     useSystemFonts: false,
-    standardFontDataUrl: standardFontDir
+    standardFontDataUrl
   });
   const units = [];
   try {
