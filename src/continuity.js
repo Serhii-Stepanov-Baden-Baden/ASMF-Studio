@@ -43,20 +43,159 @@ function rankArchive(segments, query, limit = 3) {
 
   return (segments ?? [])
     .map((segment) => {
-      const corpus = (segment.messages ?? []).map(messageText).join(" ");
-      const corpusTerms = terms(corpus);
       const counts = new Map();
-      for (const term of corpusTerms) counts.set(term, (counts.get(term) ?? 0) + 1);
+      const matches = [];
+      for (const [index, message] of (segment.messages ?? []).entries()) {
+        const content = messageText(message);
+        const messageCounts = new Map();
+        const offsets = [];
+        for (const token of content.matchAll(/[\p{L}\p{N}]{3,}/gu)) {
+          const term = token[0].toLocaleLowerCase();
+          messageCounts.set(term, (messageCounts.get(term) ?? 0) + 1);
+          if (queryTerms.has(term)) offsets.push({ index: token.index, length: token[0].length, term });
+        }
+        let messageScore = 0;
+        for (const term of queryTerms) {
+          const count = messageCounts.get(term) ?? 0;
+          if (count) {
+            counts.set(term, (counts.get(term) ?? 0) + count);
+            messageScore += Math.min(3, count);
+          }
+        }
+        if (messageScore > 0) matches.push({ index, score: messageScore, offsets });
+      }
       let score = 0;
       for (const term of queryTerms) {
         if (counts.has(term)) score += Math.min(3, counts.get(term));
       }
-      return { segment, score };
+      return { segment, score, matches };
     })
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ segment, score }) => ({ ...segment, score }));
+    .map(({ segment, score, matches }) => ({ ...segment, score, matches }));
 }
 
-module.exports = { estimateTokens, shouldCheckpoint, rankArchive };
+function selectArchiveMessages(messages, matches, limit = 12, maxChars = 5000) {
+  const source = Array.isArray(messages) ? messages : [];
+  const candidateIndexes = [];
+  const seen = new Set();
+  const addIndex = (index) => {
+    if (index < 0 || index >= source.length || seen.has(index)) return;
+    seen.add(index);
+    candidateIndexes.push(index);
+  };
+  const rankedMatches = [...(matches ?? [])].sort((a, b) => b.score - a.score || a.index - b.index);
+  for (const match of rankedMatches) {
+    addIndex(match.index);
+    addIndex(match.index - 1);
+    addIndex(match.index + 1);
+  }
+
+  let remaining = maxChars;
+  const selected = [];
+  for (const index of candidateIndexes) {
+    if (selected.length >= limit || remaining <= 0) break;
+    const message = source[index];
+    const content = messageText(message);
+    const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+    if (!content.trim() && attachments.length === 0) continue;
+    const matched = rankedMatches.find((candidate) => candidate.index === index);
+    const clipped = content.length > remaining && matched?.offsets?.length
+      ? excerptAround(content, matched.offsets, remaining)
+      : content.slice(0, remaining);
+    selected.push({ index, message: { ...message, content: clipped } });
+    remaining -= clipped.length;
+  }
+  return selected.sort((a, b) => a.index - b.index);
+}
+
+function excerptAround(content, offsets, maxChars) {
+  if (content.length <= maxChars) return content;
+  const marker = "\n[… omitted …]\n";
+  const showOmissionMarkers = maxChars > marker.length * 2;
+  const innerLength = showOmissionMarkers ? maxChars - marker.length * 2 : maxChars;
+  const maxStart = Math.max(0, content.length - innerLength);
+  const clampStart = (start) => Math.max(0, Math.min(start, maxStart));
+  const starts = new Set([0, maxStart]);
+  for (const match of offsets) {
+    starts.add(clampStart(match.index - Math.floor(innerLength / 2)));
+    starts.add(clampStart(match.index));
+    starts.add(clampStart(match.index + match.length - innerLength));
+  }
+
+  const orderedOffsets = [...offsets].sort((a, b) => a.index - b.index);
+  const orderedStarts = [...starts].sort((a, b) => a - b);
+  const termCounts = new Map();
+  let left = 0;
+  let right = 0;
+  let centerTotal = 0;
+  let bestStart = 0;
+  let bestDistinctTerms = -1;
+  let bestOccurrences = -1;
+  let bestCenterDistance = Infinity;
+  for (const start of orderedStarts) {
+    const end = start + innerLength;
+    while (right < orderedOffsets.length && orderedOffsets[right].index + orderedOffsets[right].length <= end) {
+      const match = orderedOffsets[right];
+      const term = match.term;
+      termCounts.set(term, (termCounts.get(term) ?? 0) + 1);
+      centerTotal += match.index + match.length / 2;
+      right += 1;
+    }
+    while (left < right && orderedOffsets[left].index < start) {
+      const match = orderedOffsets[left];
+      const term = match.term;
+      const count = termCounts.get(term) ?? 0;
+      if (count <= 1) termCounts.delete(term);
+      else termCounts.set(term, count - 1);
+      centerTotal -= match.index + match.length / 2;
+      left += 1;
+    }
+    const occurrences = right - left;
+    const windowCenter = start + innerLength / 2;
+    const matchCenter = occurrences ? centerTotal / occurrences : windowCenter;
+    const centerDistance = Math.abs(windowCenter - matchCenter);
+    if (termCounts.size > bestDistinctTerms ||
+      (termCounts.size === bestDistinctTerms && occurrences > bestOccurrences) ||
+      (termCounts.size === bestDistinctTerms && occurrences === bestOccurrences && centerDistance < bestCenterDistance)) {
+      bestStart = start;
+      bestDistinctTerms = termCounts.size;
+      bestOccurrences = occurrences;
+      bestCenterDistance = centerDistance;
+    }
+  }
+  if (!showOmissionMarkers) return content.slice(bestStart, bestStart + innerLength);
+  const start = bestStart;
+  const end = start + innerLength;
+  return `${marker}${content.slice(start, end)}${marker}`;
+}
+
+function rankProjectSources(sources, query, limit = 5, maxChars = 7000) {
+  const queryTerms = new Set(terms(query).filter((term) => !STOP_WORDS.has(term)));
+  if (queryTerms.size === 0) return [];
+  const ranked = [];
+  for (const source of sources ?? []) {
+    for (const unit of source.units ?? []) {
+      const text = String(unit.text ?? "");
+      const counts = new Map();
+      for (const term of terms(`${source.name ?? ""} ${text}`)) counts.set(term, (counts.get(term) ?? 0) + 1);
+      let score = 0;
+      for (const term of queryTerms) if (counts.has(term)) score += Math.min(3, counts.get(term));
+      if (score > 0) ranked.push({ sourceId: source.id, name: source.name, locator: unit.locator, text, score });
+    }
+  }
+  ranked.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+  const selected = [];
+  let remaining = maxChars;
+  for (const item of ranked) {
+    if (selected.length >= limit || remaining <= 0) break;
+    const text = item.text.slice(0, remaining);
+    if (!text.trim()) continue;
+    selected.push({ ...item, text });
+    remaining -= text.length;
+  }
+  return selected;
+}
+
+module.exports = { estimateTokens, shouldCheckpoint, rankArchive, selectArchiveMessages, rankProjectSources };

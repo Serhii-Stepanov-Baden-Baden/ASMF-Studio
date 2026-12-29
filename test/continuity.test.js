@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { estimateTokens, shouldCheckpoint, rankArchive } = require("../src/continuity");
+const { estimateTokens, shouldCheckpoint, rankArchive, selectArchiveMessages, rankProjectSources } = require("../src/continuity");
+const { messagesForCheckpoint } = require("../src/chat-state");
 
 test("estimates non-zero token usage from project messages", () => {
   assert.ok(estimateTokens([{ role: "user", content: "Продолжаем работу над первой главой книги." }]) > 0);
@@ -47,4 +48,116 @@ test("retrieves a relevant archived segment and skips unrelated ones", () => {
   ];
   const result = rankArchive(segments, "approved ending chapter three", 2);
   assert.equal(result[0].id, "book");
+});
+
+test("archive retrieval selects the matched passage instead of an unrelated segment tail", () => {
+  const messages = [
+    { role: "user", content: "The author approved the ending of chapter three." },
+    { role: "assistant", content: "The approved ending is the quiet return home." },
+    ...Array.from({ length: 14 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `Unrelated later discussion ${index} about weather and lunch.` }))
+  ];
+  const ranked = rankArchive([{ id: "long-project", messages }], "approved ending chapter three", 2);
+  assert.equal(ranked[0].id, "long-project");
+  const excerpt = selectArchiveMessages(ranked[0].messages, ranked[0].matches, 12, 5000);
+  const excerptText = excerpt.map(({ message }) => message.content).join("\n");
+  assert.match(excerptText, /approved the ending of chapter three/);
+  assert.match(excerptText, /quiet return home/);
+  assert.doesNotMatch(excerptText, /Unrelated later discussion 13/);
+});
+
+test("archive retrieval keeps an anchor at the beginning of a long message in the model excerpt", () => {
+  const marker = "EARLY_ARCHIVE_ANCHOR_7F3A";
+  const content = `${marker} author-approved decision. ${"later discussion filler ".repeat(500)}`;
+  const ranked = rankArchive([{ id: "long-segment", messages: [{ role: "user", content }] }], marker, 2);
+  const excerpt = selectArchiveMessages(ranked[0].messages, ranked[0].matches, 12, 5000);
+  const promptExcerpt = excerpt.map(({ message }) => message.content).join("\n");
+  assert.match(promptExcerpt, new RegExp(marker));
+  assert.ok(promptExcerpt.length <= 5000);
+});
+
+test("archive retrieval extracts a matched passage beyond the first 5000 characters", () => {
+  const marker = "LATE_ARCHIVE_ANCHOR_9B2C";
+  const content = `${"unrelated opening material ".repeat(350)} ${marker} this is the sought decision. ${"unrelated tail material ".repeat(350)}`;
+  const ranked = rankArchive([{ id: "long-segment", messages: [{ role: "user", content }] }], marker, 2);
+  const excerpt = selectArchiveMessages(ranked[0].messages, ranked[0].matches, 12, 5000);
+  const promptExcerpt = excerpt.map(({ message }) => message.content).join("\n");
+  assert.match(promptExcerpt, new RegExp(marker));
+  assert.match(promptExcerpt, /sought decision/);
+  assert.ok(promptExcerpt.length <= 5000);
+});
+
+test("archive retrieval keeps a middle anchor more than 5000 characters from both ends", () => {
+  const marker = "MIDDLE_ARCHIVE_ANCHOR_4D8E";
+  const prefix = "opening material without the query term. ".repeat(180);
+  const suffix = "closing material without the query term. ".repeat(180);
+  const content = `${prefix}${marker} this is the exact middle decision. ${suffix}`;
+  const markerOffset = content.indexOf(marker);
+  assert.ok(markerOffset > 5000);
+  assert.ok(content.length - markerOffset > 5000);
+
+  const ranked = rankArchive([{ id: "middle-anchor", messages: [{ role: "user", content }] }], marker, 2);
+  const excerpt = selectArchiveMessages(ranked[0].messages, ranked[0].matches, 12, 5000);
+  const promptExcerpt = excerpt.map(({ message }) => message.content).join("\n");
+  assert.match(promptExcerpt, new RegExp(marker));
+  assert.match(promptExcerpt, /exact middle decision/);
+  assert.ok(promptExcerpt.length <= 5000);
+});
+
+test("archive excerpt prefers the window containing the most distinct query terms", () => {
+  const query = "героиня наследство";
+  const filler = "обычное описание событий без искомых слов. ".repeat(300);
+  const fact = "Важный факт: героиня получила наследство после решения совета.";
+  const content = `В начале текста героиня упомянута отдельно. ${filler}${fact}${filler}`;
+  const ranked = rankArchive([{ id: "multi-term-window", messages: [{ role: "user", content }] }], query, 2);
+  const excerpt = selectArchiveMessages(ranked[0].messages, ranked[0].matches, 12, 5000);
+  const promptExcerpt = excerpt.map(({ message }) => message.content).join("\n");
+  assert.match(promptExcerpt, /Важный факт: героиня получила наследство/);
+  assert.ok(promptExcerpt.length <= 5000);
+});
+
+test("archive retrieval finds a matching message older than the latest twelve messages", () => {
+  const marker = "OLD_ARCHIVE_ANCHOR_6C1F";
+  const messages = [
+    { role: "user", content: `An approved early decision: ${marker}.` },
+    ...Array.from({ length: 18 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content: `Recent unrelated message ${index} about ordinary project housekeeping.`
+    }))
+  ];
+  assert.ok(messages.length - 12 > 0);
+  const ranked = rankArchive([{ id: "old-message", messages }], marker, 2);
+  const excerpt = selectArchiveMessages(ranked[0].messages, ranked[0].matches, 12, 5000);
+  assert.equal(excerpt.some(({ index }) => index === 0), true);
+  assert.match(excerpt.map(({ message }) => message.content).join("\n"), new RegExp(marker));
+});
+
+test("a large message that triggers checkpoint stays active and enters the archive only at the next checkpoint", () => {
+  const previous = [
+    { role: "user", content: "short opening note" },
+    { role: "assistant", content: "short answer" }
+  ];
+  const largeMessage = { role: "user", content: `LONG_MESSAGE_MARKER ${"project detail ".repeat(2000)}` };
+  assert.equal(shouldCheckpoint(previous, largeMessage.content, 2000, 0.65), true);
+  const firstCheckpoint = messagesForCheckpoint(previous);
+  assert.equal(firstCheckpoint.some((message) => message.content === largeMessage.content), false);
+
+  const activeAfterResponse = [...previous, largeMessage, { role: "assistant", content: "response to the large message" }];
+  assert.equal(shouldCheckpoint(activeAfterResponse, "next short message", 2000, 0.65), true);
+  const nextCheckpoint = messagesForCheckpoint(activeAfterResponse);
+  assert.equal(nextCheckpoint.some((message) => message.content === largeMessage.content), true);
+});
+
+test("retrieves relevant project-file chunks with file provenance and bounded context", () => {
+  const sources = [
+    { id: "s1", name: "decisions.md", units: [{ locator: "markdown paragraphs 1-2", text: "The author approved chapter three ending." }] },
+    { id: "s2", name: "weather.txt", units: [{ locator: "text paragraphs 1-1", text: "Sea temperature was eighteen degrees." }] }
+  ];
+  const result = rankProjectSources(sources, "approved chapter three ending", 3, 200);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].sourceId, "s1");
+  assert.equal(result[0].name, "decisions.md");
+  assert.equal(result[0].locator, "markdown paragraphs 1-2");
+  assert.equal(result[0].text.includes("approved"), true);
+  assert.equal(rankProjectSources(sources, "approved chapter three ending", 0).length, 0);
+  assert.equal(rankProjectSources(sources, "please read decisions", 3)[0].sourceId, "s1");
 });

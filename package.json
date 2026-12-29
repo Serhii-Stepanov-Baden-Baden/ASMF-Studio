@@ -1,6 +1,6 @@
 {
   "name": "asmf-studio",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "description": "A local-first AI workspace for continuity across long creative projects",
   "main": "src/main.js",
@@ -52,5 +52,10 @@
       "createStartMenuShortcut": true
     }
   },
-  "author": "Serhii Stepanov"
+  "author": "Serhii Stepanov",
+  "dependencies": {
+    "mammoth": "1.13.1",
+    "pdfjs-dist": "6.5.438",
+    "read-excel-file": "9.3.32"
+  }
 }

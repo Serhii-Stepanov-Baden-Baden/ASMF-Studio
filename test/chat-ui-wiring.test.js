@@ -24,6 +24,23 @@ test("chat supports image selection and clipboard paste with explicit provider c
   assert.match(main, /toApiMessages\(messages\)/);
 });
 
+test("project files import through a narrow IPC and retain encrypted originals plus retrieval provenance", () => {
+  assert.match(html, /id="addProjectSourceButton"/);
+  assert.match(html, /id="projectSourceList"/);
+  assert.match(renderer, /importProjectSources\(projectId\)/);
+  assert.match(preload, /importProjectSources:.*project:sources:import/);
+  assert.match(main, /safeStorage\.encryptString\(parsed\.data\.toString\("base64"\)\)/);
+  assert.match(main, /retrievedProjectSources: sourceRefs/);
+  assert.match(renderer, /entry\.retrievedProjectSources \|\| \[\]/);
+  assert.match(renderer, /source\.name.*source\.locator/);
+});
+
+test("assistant responses show the archive segments actually used for retrieval", () => {
+  assert.match(main, /retrievedArchiveIds: archiveIds/);
+  assert.match(renderer, /entry\.retrievedArchiveIds \|\| \[\]/);
+  assert.match(renderer, /Использованы архивы:/);
+});
+
 test("every message gets a copy action and provider finish reason is retained", () => {
   assert.match(renderer, /Копировать текст/);
   assert.match(preload, /copyText:.*clipboard:write/);
@@ -38,6 +55,35 @@ test("failed chat turns persist their delivery error and retry the original mess
   assert.match(renderer, /Повторить это сообщение/);
   assert.match(renderer, /retryMessage\(\{ projectId, messageId \}\)/);
   assert.match(renderer, /renderHistory\(currentProject\)/);
+});
+
+test("late send responses do not replace the project selected while the model was responding", () => {
+  const submit = renderer.slice(renderer.indexOf("async function submitChat"), renderer.indexOf("async function retryFailedMessage"));
+  assert.match(submit, /const projectId = currentProject\.id/);
+  assert.match(submit, /const refreshedProject = await window\.studio\.loadProject\(projectId\);\s*if \(currentProject\?\.id === projectId\) \{\s*currentProject = refreshedProject;\s*renderHistory\(currentProject\);/);
+  assert.match(submit, /catch \(error\) \{[\s\S]*?const refreshedProject = await window\.studio\.loadProject\(projectId\);\s*if \(currentProject\?\.id === projectId\) \{\s*currentProject = refreshedProject;/);
+});
+
+test("late retry responses do not replace the project selected while retry was running", () => {
+  const retry = renderer.slice(renderer.indexOf("async function retryFailedMessage"), renderer.indexOf('els.chatForm.addEventListener'));
+  assert.match(retry, /const projectId = currentProject\.id/);
+  assert.match(retry, /const refreshedProject = await window\.studio\.loadProject\(projectId\);\s*if \(currentProject\?\.id === projectId\) \{\s*currentProject = refreshedProject;\s*renderHistory\(currentProject\);/);
+  assert.match(retry, /catch \(error\) \{[\s\S]*?const refreshedProject = await window\.studio\.loadProject\(projectId\);\s*if \(currentProject\?\.id === projectId\) \{\s*currentProject = refreshedProject;/);
+});
+
+test("a message that triggers a checkpoint is appended only after the current active messages are archived", () => {
+  const checkpoint = main.slice(main.indexOf("async function createCheckpoint"), main.indexOf("function checkpointDue"));
+  const send = main.slice(main.indexOf("async function sendMessage"), main.indexOf("async function retryMessage"));
+  assert.match(checkpoint, /messages: messagesForCheckpoint\(project\.activeMessages, carryForwardMessageId\)/);
+  assert.match(send, /if \(checkpointDue\(project, cleanText, attachments\)\)\s*\{\s*try \{\s*archivedId = await createCheckpoint\(project\);[\s\S]*?\}\s*\}\s*\n\s*project\.activeMessages\.push\(userMessage\)/);
+});
+
+test("archiveContext forwards matched excerpts into the model system prompt", () => {
+  const archiveContext = main.slice(main.indexOf("function archiveContext"), main.indexOf("function projectSourceContext"));
+  const buildMessages = main.slice(main.indexOf("function buildMessages"), main.indexOf("async function callModel"));
+  assert.match(archiveContext, /selectArchiveMessages\(segment\.messages, segment\.matches, 12, 5000\)/);
+  assert.match(archiveContext, /RELEVANT PROJECT ARCHIVE EXCERPTS[\s\S]*?\$\{text\}/);
+  assert.match(buildMessages, /const system = projectContext\(project\) \+ archive\.text \+ sources\.text/);
 });
 
 test("HTTP 503 remains visible as a temporary service failure, not a key diagnosis", () => {

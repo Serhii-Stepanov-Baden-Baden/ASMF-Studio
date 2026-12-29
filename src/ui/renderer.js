@@ -41,7 +41,7 @@ function messageMeta(message) {
   return bits.join(" · ");
 }
 
-function addMessage(role, content, meta = "", attachments = [], finishReason = null, usage = null, delivery = {}) {
+function addMessage(role, content, meta = "", attachments = [], finishReason = null, usage = null, delivery = {}, sourceRefs = [], archiveIds = []) {
   const row = document.createElement("div");
   row.className = `message ${role}`;
   if (delivery.id) row.dataset.messageId = delivery.id;
@@ -54,6 +54,21 @@ function addMessage(role, content, meta = "", attachments = [], finishReason = n
   bubble.className = "bubble";
   bubble.textContent = content;
   body.appendChild(bubble);
+  if (sourceRefs.length || archiveIds.length) {
+    const provenance = document.createElement("div");
+    provenance.className = "source-provenance";
+    const details = [];
+    if (archiveIds.length) {
+      const labels = archiveIds.map((id) => {
+        const date = new Date(id);
+        return Number.isNaN(date.getTime()) ? id : date.toLocaleString();
+      });
+      details.push(`Использованы архивы: ${labels.join("; ")}`);
+    }
+    if (sourceRefs.length) details.push(`Использованы файлы: ${sourceRefs.map((source) => `${source.name} · ${source.locator}`).join("; ")}`);
+    provenance.textContent = details.join(" · ");
+    body.appendChild(provenance);
+  }
   for (const attachment of attachments || []) {
     if (!attachment?.dataUrl) {
       const label = document.createElement("div");
@@ -142,7 +157,7 @@ function renderHistory(project) {
         status: entry.deliveryStatus,
         error: entry.deliveryError,
         canRetry: entry.deliveryStatus === "failed" && entry.id === lastActive?.id
-      });
+      }, entry.retrievedProjectSources || [], entry.retrievedArchiveIds || []);
     }
   }
   els.messageList.scrollTop = els.messageList.scrollHeight;
@@ -200,7 +215,49 @@ async function openProject(id) {
   els.workspace.classList.remove("hidden");
   els.chatStatus.textContent = currentProject.checkpoint ? "Продолжение проекта готово" : "Рабочая сессия";
   renderHistory(currentProject);
+  renderProjectSources(currentProject);
   renderProjects();
+}
+
+function renderProjectSources(project) {
+  const container = $("#projectSourceList");
+  container.replaceChildren();
+  const sources = project.sources || [];
+  if (!sources.length) {
+    const empty = document.createElement("div");
+    empty.className = "source-empty";
+    empty.textContent = "Файлов пока нет.";
+    container.appendChild(empty);
+    return;
+  }
+  for (const source of sources) {
+    const item = document.createElement("div");
+    item.className = "source-item";
+    const name = document.createElement("span");
+    name.className = "source-name";
+    name.textContent = source.name;
+    name.title = `${source.name} · ${source.unitCount || 0} фрагментов`;
+    const count = document.createElement("span");
+    count.className = "source-locators";
+    count.textContent = `${source.unitCount || 0} фр.`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "source-remove";
+    remove.textContent = "×";
+    remove.title = `Удалить ${source.name}`;
+    remove.setAttribute("aria-label", `Удалить ${source.name} из библиотеки проекта`);
+    remove.addEventListener("click", async () => {
+      if (!window.confirm(`Удалить «${source.name}» из библиотеки проекта?`)) return;
+      try {
+        await window.studio.deleteProjectSource({ projectId: project.id, sourceId: source.id });
+        currentProject = await window.studio.loadProject(project.id);
+        renderProjectSources(currentProject);
+        showToast("Файл удалён из библиотеки проекта.");
+      } catch (error) { showToast(error.message); }
+    });
+    item.append(name, count, remove);
+    container.appendChild(item);
+  }
 }
 
 function openNewProject() { $("#newProjectDialog").showModal(); $("#newProjectName").focus(); }
@@ -351,6 +408,24 @@ els.chatInput.addEventListener("paste", async (event) => {
   for (const file of files) await addImageFile(file);
 });
 
+$("#addProjectSourceButton").addEventListener("click", async (event) => {
+  if (!currentProject) return;
+  const button = event.currentTarget;
+  const projectId = currentProject.id;
+  button.disabled = true;
+  try {
+    const result = await window.studio.importProjectSources(projectId);
+    if (result.canceled) return;
+    const refreshed = await window.studio.loadProject(projectId);
+    if (currentProject?.id === projectId) {
+      currentProject = refreshed;
+      renderProjectSources(currentProject);
+    }
+    showToast(result.added ? `Добавлено файлов: ${result.added}${result.skippedDuplicates ? ` · дубликатов пропущено: ${result.skippedDuplicates}` : ""}.` : "Новых файлов нет; дубликаты пропущены.");
+  } catch (error) { showToast(error.message); }
+  finally { button.disabled = false; }
+});
+
 function typingIndicator() {
   const node = document.createElement("div");
   node.className = "typing-indicator";
@@ -363,19 +438,21 @@ function typingIndicator() {
 async function submitChat(event) {
   event.preventDefault();
   if (!currentProject) return openNewProject();
-  try { await flushArtifact(); } catch (error) { showToast(`Документ не сохранён: ${error.message}`); return; }
+  const projectId = currentProject.id;
   const text = els.chatInput.value.trim();
   const attachments = [...pendingAttachments];
+  try { await flushArtifact(); } catch (error) { showToast(`Документ не сохранён: ${error.message}`); return; }
+  if (currentProject?.id !== projectId) return;
   if (!text && attachments.length === 0) return;
   if (!appState.settings.hasApiKey || !appState.settings.model) {
     $("#settingsButton").click();
     showToast("Сначала настрой подключение к модели.");
     return;
   }
-  if (!consentedProjects.has(currentProject.id)) {
-    const agreed = window.confirm(`Сообщения проекта, выбранные фрагменты архива и приложенные изображения будут отправлены провайдеру ${appState.settings.model}. Ты разрешаешь сетевой запрос?`);
+  if (!consentedProjects.has(projectId)) {
+    const agreed = window.confirm(`Сообщения проекта, выбранные фрагменты архива и файлов проекта, а также приложенные изображения будут отправлены провайдеру ${appState.settings.model}. Ты разрешаешь сетевой запрос?`);
     if (!agreed) return;
-    consentedProjects.add(currentProject.id);
+    consentedProjects.add(projectId);
   }
   els.chatInput.value = "";
   pendingAttachments = [];
@@ -385,30 +462,37 @@ async function submitChat(event) {
   els.sendButton.disabled = true;
   const indicator = typingIndicator();
   try {
-    const projectId = currentProject.id;
     const result = await window.studio.sendMessage({ projectId, messageId, text, attachments });
     indicator.remove();
     if (result.checkpointUpdated) showToast("Рабочий отрезок заархивирован, контекст продолжен из контрольной точки.");
-    currentProject = await window.studio.loadProject(projectId);
-    renderHistory(currentProject);
-    els.checkpointText.textContent = currentProject.checkpoint || "Контрольная точка появится перед достижением заданного бюджета контекста.";
-    els.checkpointText.classList.toggle("empty", !currentProject.checkpoint);
-    els.archiveCount.textContent = String(currentProject.archives.length);
+    const refreshedProject = await window.studio.loadProject(projectId);
+    if (currentProject?.id === projectId) {
+      currentProject = refreshedProject;
+      renderHistory(currentProject);
+      els.checkpointText.textContent = currentProject.checkpoint || "Контрольная точка появится перед достижением заданного бюджета контекста.";
+      els.checkpointText.classList.toggle("empty", !currentProject.checkpoint);
+      els.archiveCount.textContent = String(currentProject.archives.length);
+    }
     appState = await window.studio.getState();
     renderProjects();
   } catch (error) {
     indicator.remove();
     try {
-      currentProject = await window.studio.loadProject(currentProject.id);
-      renderHistory(currentProject);
-      showToast(error.message);
+      const refreshedProject = await window.studio.loadProject(projectId);
+      if (currentProject?.id === projectId) {
+        currentProject = refreshedProject;
+        renderHistory(currentProject);
+      }
     } catch {
-      addMessage("error", error.message, "Не удалось восстановить локальную историю. Проверь состояние проекта.");
+      if (currentProject?.id === projectId) addMessage("error", error.message, "Не удалось восстановить локальную историю. Проверь состояние проекта.");
     }
+    showToast(error.message);
   } finally {
     els.sendButton.disabled = false;
-    els.chatInput.focus();
-    els.messageList.scrollTop = els.messageList.scrollHeight;
+    if (currentProject?.id === projectId) {
+      els.chatInput.focus();
+      els.messageList.scrollTop = els.messageList.scrollHeight;
+    }
   }
 }
 
@@ -420,24 +504,30 @@ async function retryFailedMessage(messageId) {
   try {
     await window.studio.retryMessage({ projectId, messageId });
     indicator.remove();
-    currentProject = await window.studio.loadProject(projectId);
-    renderHistory(currentProject);
-    els.checkpointText.textContent = currentProject.checkpoint || "Контрольная точка появится перед достижением заданного бюджета контекста.";
-    els.checkpointText.classList.toggle("empty", !currentProject.checkpoint);
-    els.archiveCount.textContent = String(currentProject.archives.length);
+    const refreshedProject = await window.studio.loadProject(projectId);
+    if (currentProject?.id === projectId) {
+      currentProject = refreshedProject;
+      renderHistory(currentProject);
+      els.checkpointText.textContent = currentProject.checkpoint || "Контрольная точка появится перед достижением заданного бюджета контекста.";
+      els.checkpointText.classList.toggle("empty", !currentProject.checkpoint);
+      els.archiveCount.textContent = String(currentProject.archives.length);
+    }
     appState = await window.studio.getState();
     renderProjects();
     showToast("Повтор выполнен; ответ и исходное сообщение сохранены в проекте.");
   } catch (error) {
     indicator.remove();
     try {
-      currentProject = await window.studio.loadProject(projectId);
-      renderHistory(currentProject);
+      const refreshedProject = await window.studio.loadProject(projectId);
+      if (currentProject?.id === projectId) {
+        currentProject = refreshedProject;
+        renderHistory(currentProject);
+      }
     } catch { /* Keep the current view if the project could not be reloaded. */ }
     showToast(error.message);
   } finally {
     els.sendButton.disabled = false;
-    els.messageList.scrollTop = els.messageList.scrollHeight;
+    if (currentProject?.id === projectId) els.messageList.scrollTop = els.messageList.scrollHeight;
   }
 }
 els.chatForm.addEventListener("submit", submitChat);
