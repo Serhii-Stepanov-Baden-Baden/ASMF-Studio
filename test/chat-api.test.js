@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   sanitizeAttachments,
   toApiMessages,
+  documentRefsForMessages,
   extractCompletion,
   connectionErrorMessage,
   MAX_IMAGE_BYTES
@@ -34,6 +35,63 @@ test("converts image-bearing user messages to OpenAI-compatible multimodal parts
     { type: "text", text: "Read this" },
     { type: "image_url", image_url: { url: tinyPng } }
   ]);
+});
+
+test("document attachments send only bounded relevant text excerpts with filename and locator", () => {
+  const messages = toApiMessages([{
+    role: "user",
+    content: "What is the approved project budget?",
+    attachments: [{
+      id: "document-1",
+      kind: "document",
+      name: "Budget.md",
+      units: [
+        { locator: "page 1", text: "Unrelated background about the project history." },
+        { locator: "page 8", text: "The approved project budget is 420 euros." }
+      ]
+    }]
+  }]);
+  assert.equal(messages[0].content[0].text, "What is the approved project budget?");
+  assert.match(messages[0].content[1].text, /Budget\.md · page 8/);
+  assert.match(messages[0].content[1].text, /420 euros/);
+  assert.doesNotMatch(messages[0].content[1].text, /Unrelated background/);
+  assert.match(messages[0].content[1].text, /не полный текст файла/);
+});
+
+test("broad document requests fall back to an initial excerpt instead of silently sending no file text", () => {
+  const messages = toApiMessages([{
+    role: "user",
+    content: "Изучи этот файл",
+    attachments: [{ kind: "document", name: "Notes.txt", units: [{ locator: "paragraphs 1-2", text: "Important opening notes." }] }]
+  }]);
+  assert.match(messages[0].content[1].text, /Notes\.txt · paragraphs 1-2/);
+  assert.match(messages[0].content[1].text, /Important opening notes/);
+});
+
+test("document provenance points to the same excerpts actually sent for earlier attached messages", () => {
+  const history = [
+    {
+      id: "turn_old_0001",
+      role: "user",
+      content: "What was the launch date?",
+      attachments: [{
+        id: "document-old",
+        kind: "document",
+        name: "Timeline.md",
+        units: [
+          { locator: "page 1", text: "The launch date was April 12." },
+          { locator: "page 9", text: "Unrelated details about staffing." }
+        ]
+      }]
+    },
+    { role: "assistant", content: "It was April 12." },
+    { id: "turn_new_0001", role: "user", content: "Please summarize the current status." }
+  ];
+  const payload = toApiMessages(history);
+  const refs = documentRefsForMessages(history);
+  assert.deepEqual(refs, [{ messageId: "turn_old_0001", sourceId: "document-old", name: "Timeline.md", locator: "page 1" }]);
+  assert.match(payload[0].content[1].text, /Timeline\.md · page 1/);
+  assert.doesNotMatch(payload[0].content[1].text, /page 9/);
 });
 
 test("extracts assistant content, usage and finish reason without discarding truncation metadata", () => {

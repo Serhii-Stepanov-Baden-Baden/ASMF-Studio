@@ -39,9 +39,9 @@
           <div class="chat-toolbar"><div><span class="live-dot"></span><span id="chatStatus">Рабочая сессия</span></div><button id="archiveButton" class="small-button">Архив <span id="archiveCount">0</span></button></div>
           <div id="messageList" class="message-list"></div>
           <form id="chatForm" class="composer">
-            <textarea id="chatInput" rows="3" placeholder="Расскажи, что делаем дальше… Можно вставить скриншот (Ctrl+V). (Enter — отправить · Shift+Enter — новая строка)"></textarea>
+            <textarea id="chatInput" rows="3" placeholder="Расскажи, что делаем дальше… Прикрепи материалы через «＋». (Enter — отправить · Shift+Enter — новая строка)"></textarea>
             <div id="attachmentPreview" class="attachment-preview hidden" aria-live="polite"></div>
-            <div class="composer-footer"><div class="composer-tools"><button id="attachImageButton" type="button" class="small-button">＋ Изображение</button><input id="imageInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden /><span>До 3 изображений · максимум 5 МБ каждое</span></div><button id="sendButton" type="submit" class="send-button">Отправить <span>↑</span></button></div>
+            <div class="composer-footer"><div class="composer-tools"><button id="attachmentMenuButton" type="button" class="small-button" aria-haspopup="true" aria-expanded="false">＋ Добавить</button><div id="attachmentMenu" class="attachment-menu hidden"><button id="chooseImagesButton" type="button">Изображения</button><button id="chooseDocumentsButton" type="button">Документы</button></div><input id="imageInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden /><input id="documentInput" type="file" accept=".pdf,.docx,.md,.txt,.csv,.xlsx" multiple hidden /><span>До 3 вложений · максимум 20 МБ суммарно</span></div><button id="sendButton" type="submit" class="send-button">Отправить <span>↑</span></button></div>
             <div class="input-language-note">Раскладка переключается в Windows: Win+Пробел. Если в списке только русский, добавь English/Deutsch в Параметры → Время и язык → Язык и регион.</div>
           </form>
         </div>
@@ -49,8 +49,8 @@
           <div class="panel-heading"><div><div class="eyebrow">СОСТОЯНИЕ ПРОЕКТА</div><h2>Память работы</h2></div><span class="memory-icon">◌</span></div>
           <div class="panel-section"><div class="section-title">ЦЕЛЬ</div><p id="projectGoal" class="goal-text">Добавь цель проекта, чтобы Studio могла держать направление.</p></div>
           <div class="panel-section"><div class="section-title">КОНТРОЛЬНАЯ ТОЧКА</div><div id="checkpointText" class="checkpoint-card empty">После длинного рабочего отрезка Studio подготовит краткую передачу: что решили, где остановились и что дальше.</div></div>
-          <section class="panel-section sources-section" aria-label="Файлы проекта"><div class="source-heading"><div class="section-title">ФАЙЛЫ ПРОЕКТА</div><button id="addProjectSourceButton" class="text-button">＋ Добавить</button></div><p class="source-hint">PDF, DOCX, MD, TXT, CSV, XLSX · до 5 файлов за раз</p><div id="projectSourceList" class="source-list" aria-live="polite"></div></section>
-          <div class="panel-section document-section"><div class="document-title-row"><div class="section-title">ОСНОВНОЙ ДОКУМЕНТ</div><button id="saveDocumentButton" class="text-button">Сохранить</button></div><input id="documentTitle" class="document-title-input" value="Рабочий документ" aria-label="Название документа" /><textarea id="documentText" class="document-editor" placeholder="Добавь или напиши здесь основной документ проекта. Сохранённый текст — источник истины."></textarea><div id="documentSaveStatus" class="save-status">Изменения сохраняются только по кнопке.</div></div>
+          <section class="panel-section artifacts-section" aria-label="Утверждённые артефакты"><div class="section-title">АРТЕФАКТЫ ПРОЕКТА</div><p class="source-hint">Здесь только утверждённые документы. Материалы для обсуждения прикладывай к сообщению в архиве.</p><div id="artifactList" class="artifact-list" aria-live="polite"></div></section>
+          <div class="panel-section document-section"><div class="section-title">РАБОЧИЙ ТЕКСТ</div><p class="source-hint">Черновик редактируется отдельно. Только явное утверждение создаёт неизменяемый артефакт.</p><button id="openDraftButton" class="secondary-button draft-open-button">Открыть черновик</button></div>
           <div class="panel-bottom"><div class="privacy-note"><span>▣</span><div><strong>Проект хранится локально</strong><small>Текст чата отправляется API-модели при явном использовании чата.</small></div></div><button id="deleteProjectButton" class="danger-link">Удалить проект и архив</button></div>
         </aside>
       </section>
@@ -85,6 +85,23 @@
     <div class="modal-top"><div class="eyebrow">ИСТОРИЯ ПРОЕКТА</div><button id="closeArchiveButton" class="icon-button" aria-label="Закрыть">×</button></div>
     <h2>Архивные сессии</h2><p class="modal-description">Архив помогает вернуться к старым обсуждениям. В каждый запрос включаются только отобранные фрагменты, а не весь архив.</p>
     <div id="archiveList" class="archive-list"></div>
+  </dialog>
+
+  <dialog id="draftDialog" class="modal wide-modal">
+    <div class="modal-top"><div class="eyebrow">ЧЕРНОВИК · ЕЩЁ НЕ УТВЕРЖДЁН</div><button type="button" id="closeDraftButton" class="icon-button" aria-label="Закрыть">×</button></div>
+    <p id="draftRevisionNote" class="modal-description hidden"></p>
+    <label>Название<input id="documentTitle" class="document-title-input" value="Рабочий документ" aria-label="Название черновика" /></label>
+    <label>Текст<textarea id="documentText" class="draft-editor" placeholder="Создай рабочий текст. Сохранение черновика не означает его утверждение."></textarea></label>
+    <div id="documentSaveStatus" class="save-status">Черновик сохраняется локально.</div>
+    <div class="modal-actions"><button id="clearDraftRevisionButton" type="button" class="secondary-button hidden">Отвязать от артефакта</button><button id="saveDocumentButton" type="button" class="secondary-button">Сохранить черновик</button><button id="approveDraftButton" type="button" class="primary-button">Утвердить как артефакт</button></div>
+  </dialog>
+
+  <dialog id="artifactReadDialog" class="modal wide-modal">
+    <div class="modal-top"><div class="eyebrow">УТВЕРЖДЁННЫЙ АРТЕФАКТ · ТОЛЬКО ЧТЕНИЕ</div><button id="closeArtifactReadButton" class="icon-button" aria-label="Закрыть">×</button></div>
+    <h2 id="artifactReadTitle">Артефакт</h2>
+    <p id="artifactReadMeta" class="modal-description"></p>
+    <pre id="artifactReadText" class="artifact-read-text"></pre>
+    <div class="modal-actions"><button id="createArtifactRevisionButton" type="button" class="secondary-button">Создать новую редакцию в черновике</button></div>
   </dialog>
 
   <div id="toast" class="toast hidden" role="status"></div>

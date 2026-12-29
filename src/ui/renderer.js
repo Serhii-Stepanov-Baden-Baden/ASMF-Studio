@@ -4,11 +4,14 @@ const els = {
   messageList: $("#messageList"), chatForm: $("#chatForm"), chatInput: $("#chatInput"), sendButton: $("#sendButton"),
   projectGoal: $("#projectGoal"), checkpointText: $("#checkpointText"), documentTitle: $("#documentTitle"), documentText: $("#documentText"),
   documentSaveStatus: $("#documentSaveStatus"), archiveCount: $("#archiveCount"), providerBadge: $("#providerBadge"), chatStatus: $("#chatStatus"), toast: $("#toast"),
-  attachmentPreview: $("#attachmentPreview"), imageInput: $("#imageInput"), appVersion: $("#appVersion")
+  attachmentPreview: $("#attachmentPreview"), imageInput: $("#imageInput"), documentInput: $("#documentInput"), attachmentMenu: $("#attachmentMenu"), attachmentMenuButton: $("#attachmentMenuButton"), appVersion: $("#appVersion"),
+  artifactList: $("#artifactList"), artifactReadDialog: $("#artifactReadDialog"), artifactReadTitle: $("#artifactReadTitle"), artifactReadMeta: $("#artifactReadMeta"), artifactReadText: $("#artifactReadText"),
+  draftDialog: $("#draftDialog"), draftRevisionNote: $("#draftRevisionNote"), clearDraftRevisionButton: $("#clearDraftRevisionButton")
 };
 let appState;
 let currentProject;
 let consentedProjects = new Set();
+let currentReadArtifactId = null;
 let artifactTimer;
 let toastTimer;
 let pendingAttachments = [];
@@ -70,10 +73,12 @@ function addMessage(role, content, meta = "", attachments = [], finishReason = n
     body.appendChild(provenance);
   }
   for (const attachment of attachments || []) {
-    if (!attachment?.dataUrl) {
+    if (attachment?.kind === "document" || !attachment?.dataUrl) {
       const label = document.createElement("div");
       label.className = "archived-attachment-label";
-      label.textContent = `Изображение сохранено в архиве: ${attachment.name || "без имени"}`;
+      label.textContent = attachment.kind === "document"
+        ? `Документ в истории архива: ${attachment.name || "без имени"} · извлечено ${new Intl.NumberFormat("ru-RU").format(attachment.extractedChars || 0)} символов`
+        : `Изображение сохранено в истории архива: ${attachment.name || "без имени"}`;
       body.appendChild(label);
       continue;
     }
@@ -177,6 +182,64 @@ function renderProjects() {
   }
 }
 
+function approvedVersion(artifact) {
+  return artifact?.versions?.find((version) => version.id === artifact.currentVersionId) || artifact?.versions?.at(-1) || null;
+}
+
+function renderArtifacts(project) {
+  els.artifactList.replaceChildren();
+  const artifacts = project.artifacts || [];
+  if (!artifacts.length) {
+    const empty = document.createElement("div");
+    empty.className = "artifact-empty";
+    empty.textContent = "Утверждённых артефактов пока нет.";
+    els.artifactList.appendChild(empty);
+    return;
+  }
+  for (const artifact of artifacts) {
+    const version = approvedVersion(artifact);
+    if (!version) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `artifact-item ${project.activeArtifactId === artifact.id ? "active" : ""}`;
+    const title = document.createElement("span");
+    title.className = "artifact-item-title";
+    title.textContent = version.title || artifact.title || "Без названия";
+    const meta = document.createElement("small");
+    meta.textContent = `Версия ${version.version || 1} · ${new Date(version.approvedAt || artifact.createdAt).toLocaleDateString()}`;
+    button.append(title, meta);
+    button.addEventListener("click", () => openApprovedArtifact(project.id, artifact.id));
+    els.artifactList.appendChild(button);
+  }
+}
+
+async function openApprovedArtifact(projectId, artifactId) {
+  const project = currentProject?.id === projectId ? currentProject : await window.studio.loadProject(projectId);
+  const artifact = (project.artifacts || []).find((entry) => entry.id === artifactId);
+  const version = approvedVersion(artifact);
+  if (!artifact || !version) return showToast("Утверждённая версия артефакта не найдена.");
+  currentReadArtifactId = artifactId;
+  els.artifactReadTitle.textContent = version.title || artifact.title || "Артефакт";
+  els.artifactReadMeta.textContent = `Утверждено ${new Date(version.approvedAt || artifact.createdAt).toLocaleString()} · версия ${version.version || 1} · неизменяемый снимок`;
+  els.artifactReadText.textContent = version.text || "";
+  els.artifactReadDialog.showModal();
+}
+
+function syncDraftRevisionUi() {
+  const targetId = currentProject?.draftTargetArtifactId || null;
+  const target = (currentProject?.artifacts || []).find((artifact) => artifact.id === targetId);
+  const latest = approvedVersion(target);
+  const hasTarget = Boolean(target && latest);
+  els.draftRevisionNote.classList.toggle("hidden", !hasTarget);
+  els.clearDraftRevisionButton.classList.toggle("hidden", !hasTarget);
+  els.draftRevisionNote.textContent = hasTarget
+    ? `Черновик создаёт новую версию артефакта «${latest.title || target.title}». Ранее утверждённые версии останутся неизменными.`
+    : "";
+  $("#approveDraftButton").textContent = hasTarget
+    ? `Утвердить версию ${(target.versions || []).reduce((max, version) => Math.max(max, Number(version.version) || 0), 0) + 1}`
+    : "Утвердить как артефакт";
+}
+
 function renderSettingsBadge() {
   if (els.appVersion) els.appVersion.textContent = `Версия ${appState?.version || "неизвестна"}`;
   const configured = appState?.settings?.hasApiKey && appState?.settings?.model;
@@ -208,6 +271,7 @@ async function openProject(id) {
   els.checkpointText.classList.toggle("empty", !currentProject.checkpoint);
   els.documentTitle.value = currentProject.artifactTitle || "Рабочий документ";
   els.documentText.value = currentProject.artifactText || "";
+  syncDraftRevisionUi();
   pendingAttachments = [];
   renderAttachmentPreview();
   els.archiveCount.textContent = String(currentProject.archives?.length ?? 0);
@@ -215,49 +279,20 @@ async function openProject(id) {
   els.workspace.classList.remove("hidden");
   els.chatStatus.textContent = currentProject.checkpoint ? "Продолжение проекта готово" : "Рабочая сессия";
   renderHistory(currentProject);
-  renderProjectSources(currentProject);
+  renderArtifacts(currentProject);
   renderProjects();
 }
 
-function renderProjectSources(project) {
-  const container = $("#projectSourceList");
-  container.replaceChildren();
-  const sources = project.sources || [];
-  if (!sources.length) {
-    const empty = document.createElement("div");
-    empty.className = "source-empty";
-    empty.textContent = "Файлов пока нет.";
-    container.appendChild(empty);
-    return;
+function formatFileSize(bytes) {
+  let value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return "Размер неизвестен";
+  const units = ["Б", "КБ", "МБ", "ГБ"];
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
   }
-  for (const source of sources) {
-    const item = document.createElement("div");
-    item.className = "source-item";
-    const name = document.createElement("span");
-    name.className = "source-name";
-    name.textContent = source.name;
-    name.title = `${source.name} · ${source.unitCount || 0} фрагментов`;
-    const count = document.createElement("span");
-    count.className = "source-locators";
-    count.textContent = `${source.unitCount || 0} фр.`;
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "source-remove";
-    remove.textContent = "×";
-    remove.title = `Удалить ${source.name}`;
-    remove.setAttribute("aria-label", `Удалить ${source.name} из библиотеки проекта`);
-    remove.addEventListener("click", async () => {
-      if (!window.confirm(`Удалить «${source.name}» из библиотеки проекта?`)) return;
-      try {
-        await window.studio.deleteProjectSource({ projectId: project.id, sourceId: source.id });
-        currentProject = await window.studio.loadProject(project.id);
-        renderProjectSources(currentProject);
-        showToast("Файл удалён из библиотеки проекта.");
-      } catch (error) { showToast(error.message); }
-    });
-    item.append(name, count, remove);
-    container.appendChild(item);
-  }
+  return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: unit ? 1 : 0 }).format(value)} ${units[unit]}`;
 }
 
 function openNewProject() { $("#newProjectDialog").showModal(); $("#newProjectName").focus(); }
@@ -312,13 +347,14 @@ function saveArtifact(showConfirmation = false) {
   if (!currentProject) return;
   clearTimeout(artifactTimer);
   els.documentSaveStatus.textContent = "Сохраняю…";
-  const snapshot = { id: currentProject.id, title: els.documentTitle.value, text: els.documentText.value };
+  const snapshot = { id: currentProject.id, title: els.documentTitle.value, text: els.documentText.value, draftTargetArtifactId: currentProject.draftTargetArtifactId || null };
   artifactTimer = setTimeout(async () => {
     try {
       await window.studio.saveArtifact(snapshot);
       if (currentProject?.id === snapshot.id) {
         currentProject.artifactTitle = snapshot.title;
         currentProject.artifactText = snapshot.text;
+        currentProject.draftTargetArtifactId = snapshot.draftTargetArtifactId;
         els.documentSaveStatus.textContent = `Сохранено локально · ${new Date().toLocaleTimeString()}`;
       }
       if (showConfirmation) showToast("Документ сохранён.");
@@ -331,19 +367,86 @@ function saveArtifact(showConfirmation = false) {
 async function flushArtifact() {
   if (!currentProject) return;
   clearTimeout(artifactTimer);
-  const snapshot = { id: currentProject.id, title: els.documentTitle.value, text: els.documentText.value };
+  const snapshot = { id: currentProject.id, title: els.documentTitle.value, text: els.documentText.value, draftTargetArtifactId: currentProject.draftTargetArtifactId || null };
   await window.studio.saveArtifact(snapshot);
   if (currentProject?.id === snapshot.id) {
     currentProject.artifactTitle = snapshot.title;
     currentProject.artifactText = snapshot.text;
+    currentProject.draftTargetArtifactId = snapshot.draftTargetArtifactId;
   }
 }
 $("#saveDocumentButton").addEventListener("click", () => saveArtifact(true));
 els.documentText.addEventListener("input", () => saveArtifact(false));
 els.documentTitle.addEventListener("input", () => saveArtifact(false));
 
+$("#openDraftButton").addEventListener("click", () => els.draftDialog.showModal());
+els.clearDraftRevisionButton.addEventListener("click", () => {
+  if (!currentProject?.draftTargetArtifactId) return;
+  currentProject.draftTargetArtifactId = null;
+  syncDraftRevisionUi();
+  saveArtifact(true);
+});
+$("#closeDraftButton").addEventListener("click", async () => {
+  try { await flushArtifact(); els.draftDialog.close(); }
+  catch (error) { showToast(`Черновик не сохранён: ${error.message}`); }
+});
+$("#approveDraftButton").addEventListener("click", async () => {
+  if (!currentProject) return;
+  const projectId = currentProject.id;
+  const title = els.documentTitle.value.trim() || "Рабочий документ";
+  if (!els.documentText.value.trim()) return showToast("Сначала добавь текст в черновик.");
+  const target = (currentProject.artifacts || []).find((artifact) => artifact.id === currentProject.draftTargetArtifactId);
+  const nextVersion = target ? (target.versions || []).reduce((max, version) => Math.max(max, Number(version.version) || 0), 0) + 1 : null;
+  const confirmation = target
+    ? `Утвердить «${title}» как версию ${nextVersion} артефакта «${target.title}»? Все ранее утверждённые версии останутся неизменными.`
+    : `Утвердить «${title}» как неизменяемый новый артефакт? Изменения потребуют отдельного нового утверждения.`;
+  if (!window.confirm(confirmation)) return;
+  try {
+    await flushArtifact();
+    const result = await window.studio.approveArtifact(projectId);
+    const refreshed = await window.studio.loadProject(projectId);
+    if (currentProject?.id === projectId) {
+      currentProject = refreshed;
+      els.documentTitle.value = currentProject.artifactTitle || "Рабочий документ";
+      els.documentText.value = currentProject.artifactText || "";
+      syncDraftRevisionUi();
+      renderArtifacts(currentProject);
+    }
+    els.draftDialog.close();
+    const latest = approvedVersion(result.artifact);
+    showToast(`Утверждена версия ${latest?.version || 1} артефакта «${latest?.title || result.artifact.title}». Предыдущие снимки сохранены отдельно.`);
+  } catch (error) { showToast(error.message); }
+});
+$("#closeArtifactReadButton").addEventListener("click", () => els.artifactReadDialog.close());
+$("#createArtifactRevisionButton").addEventListener("click", async () => {
+  if (!currentProject || !currentReadArtifactId) return;
+  const artifact = (currentProject.artifacts || []).find((entry) => entry.id === currentReadArtifactId);
+  const version = approvedVersion(artifact);
+  if (!artifact || !version) return showToast("Утверждённая версия артефакта не найдена.");
+  if (els.documentText.value.trim() && !window.confirm("Заменить текущий черновик копией этого утверждённого артефакта? Его исходная версия не изменится.")) return;
+  const previous = { title: els.documentTitle.value, text: els.documentText.value, targetId: currentProject.draftTargetArtifactId || null };
+  currentProject.draftTargetArtifactId = artifact.id;
+  els.documentTitle.value = version.title || artifact.title || "Рабочий документ";
+  els.documentText.value = version.text || "";
+  syncDraftRevisionUi();
+  try {
+    await flushArtifact();
+    els.artifactReadDialog.close();
+    els.draftDialog.showModal();
+  } catch (error) {
+    currentProject.draftTargetArtifactId = previous.targetId;
+    els.documentTitle.value = previous.title;
+    els.documentText.value = previous.text;
+    syncDraftRevisionUi();
+    showToast(`Редакция не создана: ${error.message}`);
+  }
+});
+
 const MAX_ATTACHMENTS = 3;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const DOCUMENT_EXTENSIONS = new Set([".pdf", ".docx", ".md", ".txt", ".csv", ".xlsx"]);
 
 function renderAttachmentPreview() {
   els.attachmentPreview.replaceChildren();
@@ -351,11 +454,19 @@ function renderAttachmentPreview() {
   pendingAttachments.forEach((attachment, index) => {
     const item = document.createElement("div");
     item.className = "attachment-chip";
-    const image = document.createElement("img");
-    image.src = attachment.dataUrl;
-    image.alt = "";
+    if (attachment.kind === "document") {
+      const icon = document.createElement("span");
+      icon.className = "attachment-file-icon";
+      icon.textContent = (attachment.name.match(/\.([^.]+)$/)?.[1] || "FILE").slice(0, 5).toUpperCase();
+      item.appendChild(icon);
+    } else {
+      const image = document.createElement("img");
+      image.src = attachment.dataUrl;
+      image.alt = "";
+      item.appendChild(image);
+    }
     const name = document.createElement("span");
-    name.textContent = attachment.name;
+    name.textContent = `${attachment.name} · ${formatFileSize(attachment.sizeBytes)}`;
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "×";
@@ -364,8 +475,23 @@ function renderAttachmentPreview() {
       pendingAttachments.splice(index, 1);
       renderAttachmentPreview();
     });
-    item.append(image, name, remove);
+    item.append(name, remove);
     els.attachmentPreview.appendChild(item);
+  });
+}
+
+function totalPendingBytes() { return pendingAttachments.reduce((sum, attachment) => sum + (Number(attachment.sizeBytes) || 0), 0); }
+
+function readAsAttachment(file, kind) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      pendingAttachments.push({ kind, name: file.name || (kind === "image" ? "image" : "document"), mimeType: file.type || "application/octet-stream", dataUrl: String(reader.result), sizeBytes: file.size });
+      renderAttachmentPreview();
+      resolve();
+    };
+    reader.onerror = () => { showToast(`Не удалось прочитать «${file.name || "файл"}».`); resolve(); };
+    reader.readAsDataURL(file);
   });
 }
 
@@ -379,25 +505,56 @@ function addImageFile(file) {
     return Promise.resolve();
   }
   if (pendingAttachments.length >= MAX_ATTACHMENTS) {
-    showToast("Можно добавить не более трёх изображений к одному сообщению.");
+    showToast("Можно добавить не более трёх вложений к одному сообщению.");
     return Promise.resolve();
   }
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      pendingAttachments.push({ name: file.name || "image", mimeType: file.type, dataUrl: String(reader.result), sizeBytes: file.size });
-      renderAttachmentPreview();
-      resolve();
-    };
-    reader.onerror = () => { showToast("Не удалось прочитать изображение."); resolve(); };
-    reader.readAsDataURL(file);
-  });
+  if (totalPendingBytes() + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+    showToast("Суммарный размер вложений не должен превышать 20 МБ.");
+    return Promise.resolve();
+  }
+  return readAsAttachment(file, "image");
 }
 
-$("#attachImageButton").addEventListener("click", () => els.imageInput.click());
+function addDocumentFile(file) {
+  if (!file) return Promise.resolve();
+  const extension = `.${String(file.name || "").split(".").at(-1).toLowerCase()}`;
+  if (!DOCUMENT_EXTENSIONS.has(extension)) {
+    showToast("Для документов доступны PDF, DOCX, MD, TXT, CSV и XLSX.");
+    return Promise.resolve();
+  }
+  if (file.size > MAX_DOCUMENT_BYTES) {
+    showToast("Документ больше 15 МБ; уменьши файл или раздели его на части.");
+    return Promise.resolve();
+  }
+  if (pendingAttachments.length >= MAX_ATTACHMENTS) {
+    showToast("Можно добавить не более трёх вложений к одному сообщению.");
+    return Promise.resolve();
+  }
+  if (totalPendingBytes() + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+    showToast("Суммарный размер вложений не должен превышать 20 МБ.");
+    return Promise.resolve();
+  }
+  return readAsAttachment(file, "document");
+}
+
+async function addAnyFile(file) {
+  if (String(file?.type || "").startsWith("image/")) return addImageFile(file);
+  return addDocumentFile(file);
+}
+
+els.attachmentMenuButton.addEventListener("click", () => {
+  const open = els.attachmentMenu.classList.toggle("hidden") === false;
+  els.attachmentMenuButton.setAttribute("aria-expanded", String(open));
+});
+$("#chooseImagesButton").addEventListener("click", () => { els.attachmentMenu.classList.add("hidden"); els.attachmentMenuButton.setAttribute("aria-expanded", "false"); els.imageInput.click(); });
+$("#chooseDocumentsButton").addEventListener("click", () => { els.attachmentMenu.classList.add("hidden"); els.attachmentMenuButton.setAttribute("aria-expanded", "false"); els.documentInput.click(); });
 els.imageInput.addEventListener("change", async () => {
   for (const file of Array.from(els.imageInput.files || [])) await addImageFile(file);
   els.imageInput.value = "";
+});
+els.documentInput.addEventListener("change", async () => {
+  for (const file of Array.from(els.documentInput.files || [])) await addDocumentFile(file);
+  els.documentInput.value = "";
 });
 els.chatInput.addEventListener("paste", async (event) => {
   const files = Array.from(event.clipboardData?.items || [])
@@ -407,23 +564,12 @@ els.chatInput.addEventListener("paste", async (event) => {
   event.preventDefault();
   for (const file of files) await addImageFile(file);
 });
-
-$("#addProjectSourceButton").addEventListener("click", async (event) => {
-  if (!currentProject) return;
-  const button = event.currentTarget;
-  const projectId = currentProject.id;
-  button.disabled = true;
-  try {
-    const result = await window.studio.importProjectSources(projectId);
-    if (result.canceled) return;
-    const refreshed = await window.studio.loadProject(projectId);
-    if (currentProject?.id === projectId) {
-      currentProject = refreshed;
-      renderProjectSources(currentProject);
-    }
-    showToast(result.added ? `Добавлено файлов: ${result.added}${result.skippedDuplicates ? ` · дубликатов пропущено: ${result.skippedDuplicates}` : ""}.` : "Новых файлов нет; дубликаты пропущены.");
-  } catch (error) { showToast(error.message); }
-  finally { button.disabled = false; }
+els.messageList.addEventListener("dragover", (event) => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault(); });
+els.messageList.addEventListener("drop", async (event) => {
+  const files = Array.from(event.dataTransfer?.files || []);
+  if (!files.length) return;
+  event.preventDefault();
+  for (const file of files) await addAnyFile(file);
 });
 
 function typingIndicator() {
@@ -441,7 +587,7 @@ async function submitChat(event) {
   const projectId = currentProject.id;
   const text = els.chatInput.value.trim();
   const attachments = [...pendingAttachments];
-  try { await flushArtifact(); } catch (error) { showToast(`Документ не сохранён: ${error.message}`); return; }
+  try { await flushArtifact(); } catch (error) { showToast(`Черновик не сохранён: ${error.message}`); return; }
   if (currentProject?.id !== projectId) return;
   if (!text && attachments.length === 0) return;
   if (!appState.settings.hasApiKey || !appState.settings.model) {
@@ -450,7 +596,7 @@ async function submitChat(event) {
     return;
   }
   if (!consentedProjects.has(projectId)) {
-    const agreed = window.confirm(`Сообщения проекта, выбранные фрагменты архива и файлов проекта, а также приложенные изображения будут отправлены провайдеру ${appState.settings.model}. Ты разрешаешь сетевой запрос?`);
+    const agreed = window.confirm(`Сообщения и выбранные фрагменты архива, извлечённые выдержки из прикреплённых документов и приложенные изображения будут отправлены провайдеру ${appState.settings.model}. Оригиналы документов хранятся локально зашифрованными. Ты разрешаешь сетевой запрос?`);
     if (!agreed) return;
     consentedProjects.add(projectId);
   }
@@ -458,7 +604,7 @@ async function submitChat(event) {
   pendingAttachments = [];
   renderAttachmentPreview();
   const messageId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
-  addMessage("user", text || "Пожалуйста, проанализируй прикреплённое изображение.", "", attachments, null, null, { id: messageId, status: "sending" });
+  addMessage("user", text || "Пожалуйста, изучи приложенные материалы.", "", attachments, null, null, { id: messageId, status: "sending" });
   els.sendButton.disabled = true;
   const indicator = typingIndicator();
   try {
@@ -555,7 +701,11 @@ $("#archiveButton").addEventListener("click", async () => {
     const date = document.createElement("time");
     date.textContent = new Date(archive.createdAt).toLocaleString();
     const pre = document.createElement("pre");
-    pre.textContent = (archive.messages || []).map((message) => `${message.role}: ${message.content}`).join("\n\n");
+    pre.textContent = (archive.messages || []).map((message) => {
+      const files = (message.attachments || []).filter((attachment) => attachment.kind === "document").map((attachment) => attachment.name);
+      const fileLabel = files.length ? `\n[Архивные документы: ${files.join(", ")}]` : "";
+      return `${message.role}: ${message.content}${fileLabel}`;
+    }).join("\n\n");
     card.append(date, pre);
     container.appendChild(card);
   }

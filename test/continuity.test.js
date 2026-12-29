@@ -41,6 +41,12 @@ test("reserves context budget for attached images", () => {
   assert.ok(withImage >= textOnly + 1024);
 });
 
+test("reserves context budget for bounded document excerpts", () => {
+  const textOnly = estimateTokens([{ role: "user", content: "Read this" }]);
+  const withDocument = estimateTokens([{ role: "user", content: "Read this", attachments: [{ kind: "document", unitCount: 1 }] }]);
+  assert.ok(withDocument >= textOnly + 2000);
+});
+
 test("retrieves a relevant archived segment and skips unrelated ones", () => {
   const segments = [
     { id: "book", messages: [{ role: "user", content: "The author approved the ending of chapter three." }] },
@@ -131,6 +137,20 @@ test("archive retrieval finds a matching message older than the latest twelve me
   assert.match(excerpt.map(({ message }) => message.content).join("\n"), new RegExp(marker));
 });
 
+test("archive retrieval searches extracted document text and forwards only the matched text, not document units twice", () => {
+  const marker = "ARCHIVED_DOCUMENT_FACT_51D2";
+  const message = {
+    role: "user",
+    content: "Study this attached document",
+    attachments: [{ kind: "document", name: "source.pdf", units: [{ locator: "page 12", text: `Recorded finding: ${marker} belongs to the approved calculation.` }] }]
+  };
+  const ranked = rankArchive([{ id: "source-archive", messages: [message] }], marker, 2);
+  assert.equal(ranked[0].id, "source-archive");
+  const excerpts = selectArchiveMessages(ranked[0].messages, ranked[0].matches, 12, 5000);
+  assert.match(excerpts[0].message.content, new RegExp(marker));
+  assert.equal(excerpts[0].message.attachments.length, 0);
+});
+
 test("a large message that triggers checkpoint stays active and enters the archive only at the next checkpoint", () => {
   const previous = [
     { role: "user", content: "short opening note" },
@@ -147,7 +167,7 @@ test("a large message that triggers checkpoint stays active and enters the archi
   assert.equal(nextCheckpoint.some((message) => message.content === largeMessage.content), true);
 });
 
-test("retrieves relevant project-file chunks with file provenance and bounded context", () => {
+test("retrieves relevant project-file chunks with provenance and ignores filename-only matches", () => {
   const sources = [
     { id: "s1", name: "decisions.md", units: [{ locator: "markdown paragraphs 1-2", text: "The author approved chapter three ending." }] },
     { id: "s2", name: "weather.txt", units: [{ locator: "text paragraphs 1-1", text: "Sea temperature was eighteen degrees." }] }
@@ -159,5 +179,13 @@ test("retrieves relevant project-file chunks with file provenance and bounded co
   assert.equal(result[0].locator, "markdown paragraphs 1-2");
   assert.equal(result[0].text.includes("approved"), true);
   assert.equal(rankProjectSources(sources, "approved chapter three ending", 0).length, 0);
-  assert.equal(rankProjectSources(sources, "please read decisions", 3)[0].sourceId, "s1");
+  assert.equal(rankProjectSources(sources, "please read decisions", 3).length, 0);
+});
+
+test("project-file retrieval keeps a matched passage in the middle of a long unit", () => {
+  const text = `${"Unrelated opening words. ".repeat(500)}The encrypted token is ORBIT-729.${" Unrelated ending words.".repeat(500)}`;
+  const result = rankProjectSources([{ id: "artifact-1", name: "Continuity", units: [{ locator: "approved artifact v1", text }] }], "encrypted token ORBIT-729", 1, 180);
+  assert.equal(result.length, 1);
+  assert.match(result[0].text, /encrypted token is ORBIT-729/);
+  assert.ok(result[0].text.length <= 180);
 });

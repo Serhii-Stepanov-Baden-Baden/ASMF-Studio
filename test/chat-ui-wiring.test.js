@@ -16,23 +16,64 @@ test("UI exposes independent context and response token limits", () => {
   assert.match(renderer, /maxOutputTokens: Number\(\$\("#maxOutputTokens"\)\.value\)/);
 });
 
-test("chat supports image selection and clipboard paste with explicit provider consent", () => {
-  assert.match(html, /id="attachImageButton"/);
+test("chat supports image and document attachments through the plus menu and file drop", () => {
+  assert.match(html, /id="attachmentMenuButton"/);
+  assert.match(html, /id="chooseImagesButton"/);
+  assert.match(html, /id="chooseDocumentsButton"/);
   assert.match(html, /id="imageInput"[^>]*accept="image\/png,image\/jpeg,image\/webp"/);
+  assert.match(html, /id="documentInput"[^>]*accept="\.pdf,\.docx,\.md,\.txt,\.csv,\.xlsx"/);
   assert.match(renderer, /addEventListener\("paste"/);
-  assert.match(renderer, /приложенные изображения будут отправлены провайдеру/);
+  assert.match(renderer, /addEventListener\("drop"/);
+  assert.match(renderer, /извлечённые выдержки из прикреплённых документов/);
   assert.match(main, /toApiMessages\(messages\)/);
 });
 
-test("project files import through a narrow IPC and retain encrypted originals plus retrieval provenance", () => {
-  assert.match(html, /id="addProjectSourceButton"/);
-  assert.match(html, /id="projectSourceList"/);
-  assert.match(renderer, /importProjectSources\(projectId\)/);
-  assert.match(preload, /importProjectSources:.*project:sources:import/);
-  assert.match(main, /safeStorage\.encryptString\(parsed\.data\.toString\("base64"\)\)/);
+test("documents are attached to chat history, originals are encrypted locally, and text excerpts are bounded", () => {
+  assert.match(main, /async function prepareChatAttachments/);
+  assert.match(main, /kind: "document"/);
+  assert.match(main, /chatAttachmentStoragePath\(projectId, parsed\.id\)/);
+  assert.match(main, /safeStorage\.encryptString\(data\.toString\("base64"\)\)/);
+  assert.match(main, /extractedRemaining = 60_000/);
+  assert.match(main, /chat-attachments/);
   assert.match(main, /retrievedProjectSources: sourceRefs/);
+  assert.match(main, /projectContext\(project, userText\) \+ archive\.text/);
+  assert.doesNotMatch(main, /projectSourceContext\(project/, "legacy project sources must not be active context");
+  assert.match(renderer, /Использованы файлы:/);
+});
+
+test("only approved artifacts are listed and opened read-only; autosaved legacy text remains a draft", () => {
+  assert.match(html, /id="artifactList"/);
+  assert.match(html, /id="draftDialog"/);
+  assert.match(html, /id="approveDraftButton"/);
+  assert.match(html, /id="artifactReadDialog"/);
+  assert.match(html, /id="artifactReadText" class="artifact-read-text"/);
+  assert.match(html, /id="createArtifactRevisionButton"/);
+  assert.match(html, /id="draftRevisionNote"/);
+  assert.match(renderer, /approveArtifact\(projectId\)/);
+  assert.match(renderer, /createArtifactRevisionButton/);
+  assert.match(renderer, /draftTargetArtifactId/);
+  assert.match(html, /УТВЕРЖДЁННЫЙ АРТЕФАКТ · ТОЛЬКО ЧТЕНИЕ/);
+  assert.match(preload, /approveArtifact:.*project:approve-artifact/);
+  assert.match(main, /ipcMain\.handle\("project:approve-artifact"/);
+  assert.match(main, /normalizeProjectArtifacts\(project\)/);
+  assert.match(main, /CURRENT APPROVED ARTIFACT/);
+  assert.match(main, /APPROVED ARTIFACT INDEX/);
+  assert.match(main, /RELEVANT OTHER APPROVED ARTIFACT EXCERPTS/);
+  assert.match(main, /rankProjectSources\(otherArtifacts, query, 3, 6000\)/);
+  assert.match(main, /UNAPPROVED WORKING DRAFT/);
+  assert.match(main, /createApprovedArtifact\(project\)/);
+  assert.match(main, /draftTargetArtifactId/);
+  assert.match(styles, /\.artifact-read-text/);
+  assert.match(styles, /\.artifact-list/);
+});
+
+test("assistant provenance identifies the document extracts used for the answer", () => {
+  assert.match(main, /retrievedProjectSources: sourceRefs/);
+  assert.match(main, /documentRefsForMessages\(active\)/);
   assert.match(renderer, /entry\.retrievedProjectSources \|\| \[\]/);
   assert.match(renderer, /source\.name.*source\.locator/);
+  assert.doesNotMatch(renderer, /openProjectSource|renderProjectSources/);
+  assert.doesNotMatch(html, /projectSourceList/);
 });
 
 test("assistant responses show the archive segments actually used for retrieval", () => {
@@ -83,7 +124,7 @@ test("archiveContext forwards matched excerpts into the model system prompt", ()
   const buildMessages = main.slice(main.indexOf("function buildMessages"), main.indexOf("async function callModel"));
   assert.match(archiveContext, /selectArchiveMessages\(segment\.messages, segment\.matches, 12, 5000\)/);
   assert.match(archiveContext, /RELEVANT PROJECT ARCHIVE EXCERPTS[\s\S]*?\$\{text\}/);
-  assert.match(buildMessages, /const system = projectContext\(project\) \+ archive\.text \+ sources\.text/);
+  assert.match(buildMessages, /const system = projectContext\(project, userText\) \+ archive\.text/);
 });
 
 test("HTTP 503 remains visible as a temporary service failure, not a key diagnosis", () => {

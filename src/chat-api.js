@@ -1,4 +1,5 @@
 const path = require("node:path");
+const { rankProjectSources } = require("./continuity");
 
 const MAX_ATTACHMENTS = 3;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -24,16 +25,63 @@ function sanitizeAttachments(input) {
 }
 
 function toApiMessages(messages) {
+  const latestQuery = [...messages].reverse().find((message) => message.role === "user")?.content || "";
   return messages.map((message) => {
     const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+    const documents = attachments.filter((attachment) => attachment.kind === "document" && Array.isArray(attachment.units));
+    const images = attachments.filter((attachment) => attachment.kind !== "document" && attachment.dataUrl);
     if (attachments.length === 0) return { role: message.role, content: message.content };
     const parts = [];
     if (String(message.content || "").length) parts.push({ type: "text", text: String(message.content) });
-    for (const attachment of attachments) {
+    if (documents.length) {
+      const excerpts = documentExcerptsForMessage(message, latestQuery);
+      if (excerpts.length) {
+        const context = excerpts.map((item) => `${item.name || "Документ"} · ${item.locator || "фрагмент"}\n${item.text}`).join("\n\n");
+        parts.push({ type: "text", text: `Из прикреплённых документов извлечены выдержки (не полный текст файла; максимум 7000 символов на сообщение):\n${context}` });
+      }
+    }
+    for (const attachment of images) {
       parts.push({ type: "image_url", image_url: { url: attachment.dataUrl } });
     }
     return { role: message.role, content: parts };
   });
+}
+
+function documentExcerptsForMessage(message, latestQuery = "", limit = 5, maxChars = 7000) {
+  const documents = (Array.isArray(message?.attachments) ? message.attachments : [])
+    .filter((attachment) => attachment.kind === "document" && Array.isArray(attachment.units));
+  if (!documents.length) return [];
+  const sources = documents.map(({ id, name, units }) => ({ id, name, units }));
+  const query = `${message?.content || ""} ${latestQuery}`;
+  const excerpts = rankProjectSources(sources, query, limit, maxChars);
+  if (excerpts.length) return excerpts;
+
+  let remaining = maxChars;
+  const fallback = [];
+  for (const source of sources) {
+    for (const unit of source.units) {
+      if (remaining <= 0) break;
+      const text = String(unit.text || "").slice(0, remaining);
+      if (text) fallback.push({ sourceId: source.id, name: source.name, locator: unit.locator, text });
+      remaining -= text.length;
+    }
+    if (remaining <= 0) break;
+  }
+  return fallback;
+}
+
+function documentRefsForMessages(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const latestQuery = [...list].reverse().find((message) => message.role === "user")?.content || "";
+  const refs = new Map();
+  for (const message of list) {
+    if (message.role !== "user") continue;
+    for (const excerpt of documentExcerptsForMessage(message, latestQuery)) {
+      const key = `${message.id || ""}\u0000${excerpt.sourceId || ""}\u0000${excerpt.locator || ""}`;
+      refs.set(key, { messageId: message.id || null, sourceId: excerpt.sourceId, name: excerpt.name, locator: excerpt.locator });
+    }
+  }
+  return [...refs.values()];
 }
 
 function extractCompletion(result) {
@@ -73,6 +121,8 @@ module.exports = {
   MAX_IMAGE_BYTES,
   sanitizeAttachments,
   toApiMessages,
+  documentExcerptsForMessage,
+  documentRefsForMessages,
   extractCompletion,
   connectionErrorMessage
 };

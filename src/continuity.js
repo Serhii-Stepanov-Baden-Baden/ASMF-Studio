@@ -1,11 +1,16 @@
 const STOP_WORDS = new Set([
   "это", "как", "что", "для", "или", "его", "её", "они", "при", "над", "под",
-  "the", "and", "for", "that", "with", "from", "this", "have", "you", "your"
+  "the", "and", "for", "that", "with", "from", "this", "have", "you", "your",
+  "what", "who", "is", "are", "was", "were", "project"
 ]);
 
 function messageText(message) {
   if (!message) return "";
-  return typeof message.content === "string" ? message.content : "";
+  const content = typeof message.content === "string" ? message.content : "";
+  const documentText = (Array.isArray(message.attachments) ? message.attachments : [])
+    .filter((attachment) => attachment.kind === "document" && Array.isArray(attachment.units))
+    .flatMap((attachment) => attachment.units.map((unit) => `${attachment.name || "Документ"} ${unit.locator || ""}\n${unit.text || ""}`));
+  return [content, ...documentText].filter(Boolean).join("\n\n");
 }
 
 // Conservative approximation only; use provider-reported usage when available.
@@ -13,8 +18,13 @@ function estimateTokens(messages) {
   if (!Array.isArray(messages)) return Math.ceil(String(messages ?? "").length / 3.5);
   const text = messages.map(messageText).join(" ");
   // Image token costs vary by provider and resolution; reserve a conservative estimate per image.
-  const imageReserve = messages.reduce((sum, message) => sum + (Array.isArray(message.attachments) ? message.attachments.length * 1024 : 0), 0);
-  return Math.ceil(text.length / 3.5) + imageReserve;
+  const imageReserve = messages.reduce((sum, message) => sum + (Array.isArray(message.attachments)
+    ? message.attachments.filter((attachment) => attachment.kind !== "document").length * 1024
+    : 0), 0);
+  // Document excerpts are bounded to 7,000 characters per message in the API payload.
+  const documentReserve = messages.reduce((sum, message) => sum + (Array.isArray(message.attachments)
+    && message.attachments.some((attachment) => attachment.kind === "document") ? Math.ceil(7000 / 3.5) : 0), 0);
+  return Math.ceil(text.length / 3.5) + imageReserve + documentReserve;
 }
 
 function shouldCheckpoint(messages, nextUserText, budgetTokens, threshold = 0.65, previousUsage = null) {
@@ -104,7 +114,14 @@ function selectArchiveMessages(messages, matches, limit = 12, maxChars = 5000) {
     const clipped = content.length > remaining && matched?.offsets?.length
       ? excerptAround(content, matched.offsets, remaining)
       : content.slice(0, remaining);
-    selected.push({ index, message: { ...message, content: clipped } });
+    selected.push({
+      index,
+      message: {
+        ...message,
+        content: clipped,
+        attachments: attachments.filter((attachment) => attachment.kind !== "document")
+      }
+    });
     remaining -= clipped.length;
   }
   return selected.sort((a, b) => a.index - b.index);
@@ -179,10 +196,16 @@ function rankProjectSources(sources, query, limit = 5, maxChars = 7000) {
     for (const unit of source.units ?? []) {
       const text = String(unit.text ?? "");
       const counts = new Map();
-      for (const term of terms(`${source.name ?? ""} ${text}`)) counts.set(term, (counts.get(term) ?? 0) + 1);
+      const offsets = [];
+      // A filename may label the result, but must not make every unit in that file look relevant.
+      for (const token of text.matchAll(/[\p{L}\p{N}]{3,}/gu)) {
+        const term = token[0].toLocaleLowerCase();
+        counts.set(term, (counts.get(term) ?? 0) + 1);
+        if (queryTerms.has(term)) offsets.push({ index: token.index, length: token[0].length, term });
+      }
       let score = 0;
       for (const term of queryTerms) if (counts.has(term)) score += Math.min(3, counts.get(term));
-      if (score > 0) ranked.push({ sourceId: source.id, name: source.name, locator: unit.locator, text, score });
+      if (score > 0) ranked.push({ sourceId: source.id, name: source.name, locator: unit.locator, text, score, offsets });
     }
   }
   ranked.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
@@ -190,9 +213,12 @@ function rankProjectSources(sources, query, limit = 5, maxChars = 7000) {
   let remaining = maxChars;
   for (const item of ranked) {
     if (selected.length >= limit || remaining <= 0) break;
-    const text = item.text.slice(0, remaining);
+    const text = item.text.length > remaining && item.offsets.length
+      ? excerptAround(item.text, item.offsets, remaining)
+      : item.text.slice(0, remaining);
     if (!text.trim()) continue;
-    selected.push({ ...item, text });
+    const { offsets, ...metadata } = item;
+    selected.push({ ...metadata, text });
     remaining -= text.length;
   }
   return selected;
